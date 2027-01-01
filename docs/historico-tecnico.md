@@ -69,3 +69,4 @@ O port do Skate tem um agendador próprio (`src/host/pc_scheduler.cpp`). Três m
 - Um VBlank muito atrasado reancora no presente, sem disparar os perdidos em fila.
 
 Além disso, o VBlank passa a 50 Hz quando o jogo pede vídeo PAL; antes era sempre 60 Hz. Antes da mudança, nos menus, o medidor mostrava cerca de 40 VSyncs por segundo.
+- O launcher guarda o log da partida anterior em `logs\game-anterior.log`.

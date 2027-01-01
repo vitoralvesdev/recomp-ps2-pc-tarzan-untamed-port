@@ -378,6 +378,8 @@ void nameGameWindow(DWORD processId) {
 DWORD launchRuntime(const Layout& layout, const Settings& settings, PROCESS_INFORMATION& process) {
     std::error_code ec;
     fs::create_directories(layout.gameLog().parent_path(), ec);
+    // A sessão anterior fica em game-anterior.log: é nela que estão as medidas de desempenho da última partida.
+    fs::rename(layout.gameLog(), layout.logsDir / L"game-anterior.log", ec);
 
     applyGameEnvironment(layout, settings);
 
