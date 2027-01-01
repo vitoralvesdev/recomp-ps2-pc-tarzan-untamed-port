@@ -35,9 +35,11 @@ Integração com o [RecompLauncher](https://recomplauncher.com) planejada, como 
 ## Desempenho
 
 - **Corpo dos personagens (a confirmar em jogo):** o Tarzan aparecia só com a cabeça porque o recompilador gravava errado as matrizes dos ossos.
+- Correções do PS2Recomp atual (cópias de memória, envio de gráficos, threads e cálculo) e menos trabalho do PC a cada troca de programa gráfico.
 - Os programas gráficos do console (VU1) capturados em jogo agora são traduzidos para código do PC, com o recompilador do port do Skate.
 - **Fase ainda não confirmada:** os 50 fps sem travamentos não foram verificados. Um medidor grava no log onde o tempo é gasto.
-- **Sem som:** o chip de áudio do console (SPU2) ainda não é emulado.
+- Som: o chip de áudio do console (SPU2) passou a ser emulado, com o eco (reverb). Ainda não ouvido em jogo.
+- O processamento dos gráficos 3D (VU1) passou para um segundo núcleo do PC.
 
 ## Como o port é feito
 

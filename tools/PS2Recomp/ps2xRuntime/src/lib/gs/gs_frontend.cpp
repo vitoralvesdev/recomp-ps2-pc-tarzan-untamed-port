@@ -1,3 +1,4 @@
+#include "runtime/ps2_mtvu.h"
 #include "runtime/gs/gs_upload_hook.h"
 #include "runtime/gs/gs_frontend.h"
 #include "../../../../../../src/host/hang_diagnostics.h"
@@ -1085,6 +1086,7 @@ void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)
 
 void GS::writeRegister(uint8_t regAddr, uint64_t value)
 {
+    Ps2Mtvu::wait(); // antes do lock: a thread da VU1 precisa dele
     std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
     writeRegisterUnlocked(regAddr, value);
 }
@@ -1666,6 +1668,7 @@ void GS::processImageData(const uint8_t *data, uint32_t sizeBytes)
 
 bool GS::clearFramebufferContext(uint32_t contextIndex, uint32_t rgba)
 {
+    Ps2Mtvu::wait(); // antes do lock: a thread da VU1 precisa dele
     std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
     return m_backend && m_backend->ClearFramebuffer(m_ctx[(contextIndex != 0u) ? 1 : 0], rgba);
 }
@@ -1678,6 +1681,7 @@ bool GS::clearActiveFramebuffer(uint32_t rgba)
 
 uint32_t GS::consumeLocalToHostBytes(uint8_t *dst, uint32_t maxBytes)
 {
+    Ps2Mtvu::wait(); // antes do lock: a thread da VU1 precisa dele
     std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
     return m_backend ? m_backend->ConsumeLocalToHostBytes(dst, maxBytes) : 0u;
 }

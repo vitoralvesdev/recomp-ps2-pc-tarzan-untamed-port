@@ -103,3 +103,27 @@ Sintoma: só a cabeça do Tarzan era desenhada. O corpo é deformado no EE por `
 Causa: o PS2Recomp lia `VSQI`/`VSQD` com os campos invertidos. Em `vsqi fs, (it++)` o endereço está no campo `ft` e o dado no campo `fs` (o contrário de `VLQI`). `vsqi vf2, (vi1++)` virava "grava `vf1` no endereço de `vi2`"; só a primeira linha de cada matriz (`vf1`, `vi1`) saía certa por coincidência.
 
 Correção em `vu_translation_helpers.cpp` e no teste que afirmava a ordem antiga. No código regenerado muda apenas `fn_vFillWorkMatrixPalette`. Os demais tipos de instrução de VU0 usados pelo jogo foram conferidos por um exemplo de cada. Não verificado em jogo. O port do Skate tem o mesmo trecho no recompilador.
+
+## Correções do PS2Recomp upstream e captura da VU1 (01/01/2027)
+
+Partida do responsável com o executável das 03:18: cerca de 16 fps na fase, VU1 em 54% do tempo, GPU em 20%.
+
+Trazidas de `ran-j/PS2Recomp` (posteriores ao commit fixado): cadeias de DMA longas não são mais cortadas em 4096 tags e TADR/ASR ficam no formato do DMAC (`0d4ef9de`); `read128`/`write128` alinham em vez de lançar exceção (`a4dabd47`; o caminho rápido já tinha a correção); deslocamentos MMI usam `sa[3:0]` (`7214150c`); `VCALLMSR` lê `CMSAR0` (`de1bf51b`); `CVT.S.W` arredonda para zero (`4a2fad22`); chamadas de thread do kernel devolvem o id e a prioridade volta ao inicial (`acf2354a`, `5810e207`, `5261e834`). O upstream não tem ganho de desempenho pronto (o ramo `feature/performance-patch-1` tem dois commits de rascunho).
+
+Desempenho: a captura da VU1, ligada no jogo normal, calculava um hash dos 16 KB de microcódigo a cada envio, além do hash da busca do programa compilado, e o cache de 8 imagens era menor que as 13 em uso. Agora a imagem é identificada por comparação num cache de 32 e salva só na primeira vez. A VU1 passa a ser gerada com blocos de 32 pares, como no Skate. O ganho não foi medido.
+
+## VU1 em thread própria (01/01/2027)
+
+O EE continua interpretando o VIF1 (travamentos e interrupções iguais); escritas na memória da VU1, `MSCAL`/`MSCNT`, `MSKPATH3` e envios ao GIF vão para uma fila consumida por outra thread (`ps2_mtvu.cpp`). O EE só espera quando lê a memória da VU1 ou o GS. A coluna `espera-vu1` do log mostra essa espera; `PS2X_MTVU=0` desliga. Estimativa, não medida: de cerca de 16 para 29 fps na fase, ainda abaixo da meta de 50.
+
+## Som: SPU2 emulado (01/01/2027)
+
+O jogo carrega os módulos do disco (`LIBSD`, `SDRDRV`, `SNDCDRT`) no IOP emulado, mas o SPU2 era só um armazenamento de registradores: o DMA não levava dados a lugar nenhum. Agora `ps2xIOP/.../iop_spu2.cpp` emula os 2 núcleos de 24 vozes (ADPCM, envelope, ruído), o reverb (24 kHz, FIR de 39 pontos), os 2 MB de memória de som, o DMA nos dois sentidos, o AutoDMA (música em fluxo) e as interrupções. O mapa de registradores foi conferido no SPU2 do PCSX2. Ficaram de fora a modulação de pitch e a varredura de volume. A saída é um fluxo próprio de 48 kHz.
+
+Para o som não depender da velocidade do jogo, o IOP passou a seguir o relógio do computador em vez das instruções do EE.
+
+Um teste isolado do chip passou (vozes, laço, envelope, DMA, AutoDMA, interrupção por endereço, reverb). O som não foi ouvido em jogo.
+
+## Build incremental por conteúdo (01/01/2027)
+
+Um build levava dezenas de minutos porque o MSBuild compara datas: o recompilador do EE regravava os cerca de 10 mil arquivos do jogo e o da VU1 apagava e recriava os seus, mesmo sem mudança. `scripts/Build.Incremental.psm1` guarda data e hash de cada fonte após um build bem-sucedido e, antes do próximo, devolve a data antiga a quem não mudou de conteúdo. O link passou a `/LTCG:incremental` e os projetos compilam em paralelo. `Compilar-Port.ps1 -Plano` mostra o que mudou sem compilar. Mudar um cabeçalho que o código do jogo inclui (`ps2_runtime.h`, `ps2_runtime_macros.h` e os incluídos por eles) ainda recompila tudo, e o `-Plano` avisa.

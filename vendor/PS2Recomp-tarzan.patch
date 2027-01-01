@@ -1,7 +1,1059 @@
+diff --git a/ps2xIOP/CMakeLists.txt b/ps2xIOP/CMakeLists.txt
+--- a/ps2xIOP/CMakeLists.txt
++++ b/ps2xIOP/CMakeLists.txt
+@@ -12,6 +12,7 @@
+     src/emulator/core/iop_cpu.cpp
+     src/emulator/core/iop_kernel.cpp
+     src/emulator/core/iop_memory.cpp
++    src/emulator/core/iop_spu2.cpp
+     src/emulator/services/iop_module_loader.cpp
+     src/emulator/services/iop_rpc.cpp
+     src/emulator/imports/iop_cdvd.cpp
+diff --git a/ps2xIOP/include/ps2x/iop/iop_host.h b/ps2xIOP/include/ps2x/iop/iop_host.h
+--- a/ps2xIOP/include/ps2x/iop/iop_host.h
++++ b/ps2xIOP/include/ps2x/iop/iop_host.h
+@@ -95,6 +95,12 @@
+         virtual void freeGuest(uint32_t address) = 0;
+ 
+         virtual void audioCommand(uint32_t sid, uint32_t function, GuestBuffer send, GuestBuffer receive) = 0;
++        // Audio do SPU2: estereo intercalado, 16 bits, 48 kHz.
++        virtual void audioSamples(const int16_t *stereo, uint32_t frames)
++        {
++            (void)stereo;
++            (void)frames;
++        }
+ 
+         virtual std::string hostPath(HostPathKind kind) const = 0;
+         virtual std::string translateGuestPath(std::string_view path) const = 0;
+diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
+--- a/ps2xIOP/src/emulator/iop_emulator.cpp
++++ b/ps2xIOP/src/emulator/iop_emulator.cpp
+@@ -553,6 +553,38 @@
+             servicingGuestCallbacks = false;
+         }
+ 
++        void serviceSpu2()
++        {
++            constexpr uint64_t kStep = 16u * Spu2::CyclesPerSample;
++            if (servicingSpu2 || (totalCycles < nextSpu2Cycle && nextSpu2Cycle - totalCycles <= kStep))
++                return;
++            nextSpu2Cycle = totalCycles + kStep;
++
++            spu2Samples.clear();
++            const Spu2::Interrupts interrupts = memory.advanceSpu2(totalCycles, spu2Samples);
++            if (!spu2Samples.empty())
++                host.audioSamples(spu2Samples.data(), static_cast<uint32_t>(spu2Samples.size() / 2u));
++
++            if (interrupts.dma[0])
++                pendingDmaInterrupts[0x24] = totalCycles;
++            if (interrupts.dma[1])
++                pendingDmaInterrupts[0x28] = totalCycles;
++            if (interrupts.spu)
++            {
++                servicingSpu2 = true;
++                try
++                {
++                    (void)intrman.dispatchInterrupt(9, *this);
++                }
++                catch (...)
++                {
++                    servicingSpu2 = false;
++                    throw;
++                }
++                servicingSpu2 = false;
++            }
++        }
++
+         void runCycles(uint64_t cycles) noexcept
+         {
+             try
+@@ -560,13 +592,14 @@
+                 const uint64_t target = totalCycles + cycles;
+                 while (totalCycles < target)
+                 {
++                    serviceSpu2();
+                     servicePendingDmaInterrupts();
+                     servicePendingGuestCallbacks();
+                     timrman.serviceDue(totalCycles, *this);
+                     IopThread *next = kernel.beginNextReady(totalCycles);
+                     if (!next)
+                     {
+-                        uint64_t nextWake = kernel.nextWakeCycle(target);
++                        uint64_t nextWake = std::min(kernel.nextWakeCycle(target), nextSpu2Cycle);
+                         for (const auto &[irq, completionCycle] : pendingDmaInterrupts)
+                             nextWake = std::min(nextWake, completionCycle);
+                         if (!pendingGuestCallbacks.empty())
+@@ -704,6 +737,9 @@
+         uint64_t eeCycleCarry = 0;
+         CpuState *activeCpu = nullptr;
+         std::string lastError;
++        std::vector<int16_t> spu2Samples;
++        uint64_t nextSpu2Cycle = 0;
++        bool servicingSpu2 = false;
+         bool servicingDmaInterrupts = false;
+         bool servicingGuestCallbacks = false;
+         uint32_t callDepth = 0u;
+diff --git a/ps2xIOP/src/emulator/core/iop_memory.cpp b/ps2xIOP/src/emulator/core/iop_memory.cpp
+--- a/ps2xIOP/src/emulator/core/iop_memory.cpp
++++ b/ps2xIOP/src/emulator/core/iop_memory.cpp
+@@ -12,6 +12,11 @@
+         constexpr uint32_t kDmaStart = 1u << 24u;
+         constexpr int kDmaSpu0Irq = 0x24;
+         constexpr int kDmaSpu1Irq = 0x28;
++
++        bool isSpu2Register(uint32_t phys)
++        {
++            return phys >= IopMemory::Spu2Base && phys < IopMemory::Spu2Base + Spu2::RegisterSize;
++        }
+ 
+         uint32_t alignUp(uint32_t value, uint32_t alignment)
+         {
+@@ -37,6 +42,19 @@
+         m_interruptMask = 0;
+         m_interruptControl = 1;
+         m_dmaStart.reset();
++        m_spu2.reset();
++    }
++
++    Spu2::Interrupts IopMemory::advanceSpu2(uint64_t iopCycle, std::vector<int16_t> &out)
++    {
++        m_spu2.advance(iopCycle, out);
++        for (int core = 0; core < 2; ++core)
++        {
++            uint32_t position = 0;
++            if (m_spu2.autoDmaPosition(core, position))
++                m_hardware[(core ? kDmaSpu1Chcr : kDmaSpu0Chcr) - 8u] = position;
++        }
++        return m_spu2.takeInterrupts();
+     }
+ 
+     uint32_t IopMemory::physicalAddress(uint32_t address) noexcept
+@@ -64,6 +82,8 @@
+             std::memcpy(&value, m_ram.data() + phys, sizeof(value));
+             return value;
+         }
++        if (isSpu2Register(phys))
++            return m_spu2.read16(phys - Spu2Base);
+         return static_cast<uint16_t>(read8(address) | (static_cast<uint16_t>(read8(address + 1u)) << 8u));
+     }
+ 
+@@ -103,6 +123,15 @@
+         if (phys >= ScratchBase && phys < ScratchBase + ScratchSize)
+         {
+             m_scratch[phys - ScratchBase] = value;
++            return;
++        }
++        if (isSpu2Register(phys))
++        {
++            const uint32_t offset = (phys - Spu2Base) & ~1u;
++            const uint32_t half = (phys & 1u) * 8u;
++            const uint16_t merged = static_cast<uint16_t>((m_spu2.read16(offset) & ~(0xFFu << half)) |
++                                                          (static_cast<uint32_t>(value) << half));
++            m_spu2.write16(offset, merged);
+             return;
+         }
+         const uint32_t aligned = phys & ~3u;
+@@ -121,6 +150,11 @@
+             markOwned(phys, sizeof(value));
+             return;
+         }
++        if (isSpu2Register(phys))
++        {
++            m_spu2.write16(phys - Spu2Base, value);
++            return;
++        }
+         write8(address, static_cast<uint8_t>(value));
+         write8(address + 1u, static_cast<uint8_t>(value >> 8u));
+     }
+@@ -213,6 +247,9 @@
+ 
+     uint32_t IopMemory::readHardware32(uint32_t address) const
+     {
++        if (isSpu2Register(address))
++            return m_spu2.read16(address - Spu2Base) |
++                   (static_cast<uint32_t>(m_spu2.read16(address - Spu2Base + 2u)) << 16u);
+         const auto value = m_hardware.find(address);
+         if (value != m_hardware.end())
+             return value->second;
+@@ -246,6 +283,13 @@
+             break;
+         }
+ 
++        if (isSpu2Register(address))
++        {
++            m_spu2.write16(address - Spu2Base, static_cast<uint16_t>(value));
++            m_spu2.write16(address - Spu2Base + 2u, static_cast<uint16_t>(value >> 16u));
++            return;
++        }
++
+         m_hardware[address] = value;
+         if ((address != kDmaSpu0Chcr && address != kDmaSpu1Chcr) || (value & kDmaStart) == 0u)
+             return;
+@@ -253,22 +297,19 @@
+         const bool secondCore = address == kDmaSpu1Chcr;
+         m_hardware[address] = value & ~kDmaStart;
+ 
+-        const uint32_t statusAddress = 0x1F900344u + (secondCore ? 0x400u : 0u);
+-        const uint32_t alignedStatus = statusAddress & ~3u;
+-        const uint32_t shift = (statusAddress & 2u) * 8u;
+-        uint32_t status = 0u;
+-        if (const auto current = m_hardware.find(alignedStatus); current != m_hardware.end())
+-            status = current->second;
+-        status |= 0x80u << shift;
+-        m_hardware[alignedStatus] = status;
+-
+-        const uint32_t blockControlAddress = address - sizeof(uint32_t);
+-        uint32_t blockControl = 0u;
+-        if (const auto current = m_hardware.find(blockControlAddress); current != m_hardware.end())
+-            blockControl = current->second;
++        const uint32_t source = physicalAddress(m_hardware[address - 8u]) & (RamSize - 1u);
++        const uint32_t blockControl = m_hardware[address - 4u];
+         const uint32_t wordsPerBlock = std::max<uint32_t>(blockControl & 0xFFFFu, 1u);
+         const uint32_t blockCount = std::max<uint32_t>(blockControl >> 16u, 1u);
+         const uint64_t transferWords = static_cast<uint64_t>(wordsPerBlock) * blockCount;
++        const uint32_t bytes = static_cast<uint32_t>(std::min<uint64_t>(transferWords * 4u, RamSize - source));
++        const bool toSpu = (value & 1u) != 0u;
++        // AutoDMA: a interrupcao sai quando o SPU2 consumir o bloco (advanceSpu2).
++        const bool streaming = m_spu2.dma(secondCore ? 1 : 0, m_ram, source, bytes, toSpu);
++        if (!toSpu)
++            markOwned(source, bytes);
++        if (streaming)
++            return;
+         m_dmaStart = DmaStart{
+             secondCore ? kDmaSpu1Irq : kDmaSpu0Irq,
+             std::max<uint64_t>(transferWords * 2u, 64u),
+diff --git a/ps2xIOP/src/emulator/core/iop_memory.h b/ps2xIOP/src/emulator/core/iop_memory.h
+--- a/ps2xIOP/src/emulator/core/iop_memory.h
++++ b/ps2xIOP/src/emulator/core/iop_memory.h
+@@ -1,4 +1,6 @@
+ #pragma once
++
++#include "iop_spu2.h"
+ 
+ #include <cstddef>
+ #include <cstdint>
+@@ -70,6 +72,9 @@
+         [[nodiscard]] std::optional<DmaStart> takeDmaStart() noexcept;
+         [[nodiscard]] std::span<const uint8_t> ram() const noexcept { return m_ram; }
+ 
++        // Gera o audio do SPU2 ate o ciclo informado e devolve as interrupcoes pendentes.
++        Spu2::Interrupts advanceSpu2(uint64_t iopCycle, std::vector<int16_t> &out);
++
+         [[nodiscard]] static uint32_t physicalAddress(uint32_t address) noexcept;
+ 
+     private:
+@@ -87,5 +92,6 @@
+         uint32_t m_interruptMask = 0;
+         uint32_t m_interruptControl = 1;
+         std::optional<DmaStart> m_dmaStart;
++        Spu2 m_spu2;
+     };
+ }
+diff --git a/ps2xIOP/src/emulator/core/iop_spu2.cpp b/ps2xIOP/src/emulator/core/iop_spu2.cpp
+new file mode 100644
+--- /dev/null
++++ b/ps2xIOP/src/emulator/core/iop_spu2.cpp
+@@ -0,0 +1,639 @@
++#include "iop_spu2.h"
++
++#include <algorithm>
++#include <cstring>
++
++namespace ps2x::iop::detail
++{
++    namespace
++    {
++        constexpr uint32_t RamWords = 0x100000u;
++        constexpr uint32_t CoreStride = 0x400u;
++
++        constexpr uint32_t RegNon = 0x184u;
++        constexpr uint32_t RegVmixL = 0x188u;
++        constexpr uint32_t RegVmixEL = 0x18Cu;
++        constexpr uint32_t RegVmixR = 0x190u;
++        constexpr uint32_t RegVmixER = 0x194u;
++        constexpr uint32_t RegAttr = 0x19Au;
++        constexpr uint32_t RegIrqa = 0x19Cu;
++        constexpr uint32_t RegKon = 0x1A0u;
++        constexpr uint32_t RegKoff = 0x1A4u;
++        constexpr uint32_t RegTsa = 0x1A8u;
++        constexpr uint32_t RegData = 0x1ACu;
++        constexpr uint32_t RegAdmas = 0x1B0u;
++        constexpr uint32_t RegVoiceAddress = 0x1C0u;
++        constexpr uint32_t RegVoiceAddressEnd = RegVoiceAddress + 24u * 12u;
++        constexpr uint32_t RegEndx = 0x340u;
++        constexpr uint32_t RegStatx = 0x344u;
++        constexpr uint32_t RegMmix = 0x198u;
++        // Reverb: inicio e fim da area de efeito e os enderecos do filtro (32 bits cada).
++        constexpr uint32_t RegEsa = 0x2E0u;
++        constexpr uint32_t RegApf1Size = 0x2E4u;
++        constexpr uint32_t RegApf2Size = 0x2E8u;
++        constexpr uint32_t RegSameDst = 0x2ECu; // L, depois R (+4)
++        constexpr uint32_t RegComb1 = 0x2F4u;
++        constexpr uint32_t RegComb2 = 0x2FCu;
++        constexpr uint32_t RegSameSrc = 0x304u;
++        constexpr uint32_t RegDiffDst = 0x30Cu;
++        constexpr uint32_t RegComb3 = 0x314u;
++        constexpr uint32_t RegComb4 = 0x31Cu;
++        constexpr uint32_t RegDiffSrc = 0x324u;
++        constexpr uint32_t RegApf1Dst = 0x32Cu;
++        constexpr uint32_t RegApf2Dst = 0x334u;
++        constexpr uint32_t RegEea = 0x33Cu; // so a parte alta
++        constexpr uint32_t RegCoefficients = 0x774u; // nucleo 1 em +0x28
++        constexpr uint16_t AttrEffectEnable = 1u << 7;
++        constexpr uint32_t RegVolumes = 0x760u; // nucleo 1 em +0x28
++        constexpr uint32_t RegIrqInfo = 0x7C2u;
++
++        constexpr uint16_t AttrIrqEnable = 1u << 6;
++
++        int32_t clamp16(int32_t value) { return std::clamp(value, -0x8000, 0x7FFF); }
++
++        // Volume fixo: 15 bits com sinal, dobrado. Com o bit 15 e uma varredura: vale o destino.
++        int32_t volume(uint16_t raw)
++        {
++            if (raw & 0x8000u)
++                return (raw & 0x2000u) ? 0 : 0x7FFF;
++            return static_cast<int16_t>(raw << 1);
++        }
++    }
++
++    Spu2::Spu2() : m_ram(RamWords) { reset(); }
++
++    void Spu2::reset()
++    {
++        std::fill(m_ram.begin(), m_ram.end(), uint16_t{0});
++        m_regs.fill(0);
++        m_cores = {};
++        m_pending = {};
++        m_cycle = 0;
++        m_position = 0;
++        m_noise = 1;
++        m_samples = 0;
++        for (int core = 0; core < 2; ++core)
++        {
++            const uint32_t base = static_cast<uint32_t>(core) * CoreStride / 2u;
++            // Valores de reset do console: tudo passa pela mixagem e a area de efeito fica no topo da memoria.
++            m_regs[base + RegMmix / 2u] = core ? 0x0FFFu : 0x0FF0u;
++            m_regs[base + RegEsa / 2u] = core ? 0x000Fu : 0x000Eu;
++            m_regs[base + RegEsa / 2u + 1u] = 0xFFF8u;
++            m_regs[base + RegEea / 2u] = core ? 0x000Fu : 0x000Eu;
++        }
++    }
++
++    uint16_t Spu2::reg(int core, uint32_t offset) const
++    {
++        return m_regs[(offset + static_cast<uint32_t>(core) * CoreStride) / 2u];
++    }
++
++    uint32_t Spu2::address(int core, uint32_t offset) const
++    {
++        return ((static_cast<uint32_t>(reg(core, offset)) << 16) | reg(core, offset + 2u)) & (RamWords - 1u);
++    }
++
++    uint32_t Spu2::mask(int core, uint32_t offset) const
++    {
++        return reg(core, offset) | (static_cast<uint32_t>(reg(core, offset + 2u)) << 16);
++    }
++
++    uint16_t Spu2::read16(uint32_t offset) const
++    {
++        offset &= RegisterSize - 2u;
++        if (offset >= RegVolumes)
++            return m_regs[offset / 2u];
++
++        const int core = static_cast<int>(offset / CoreStride);
++        const uint32_t local = offset % CoreStride;
++        const Core &state = m_cores[core];
++
++        if (local < 24u * 16u)
++        {
++            const Voice &voice = state.voices[local / 16u];
++            switch (local % 16u)
++            {
++            case 0xA: return static_cast<uint16_t>(voice.envelope);
++            case 0xC: return static_cast<uint16_t>(volume(m_regs[(offset - 0xCu) / 2u]));
++            case 0xE: return static_cast<uint16_t>(volume(m_regs[(offset - 0xCu) / 2u]));
++            default: return m_regs[offset / 2u];
++            }
++        }
++        if (local >= RegVoiceAddress && local < RegVoiceAddressEnd)
++        {
++            const uint32_t index = local - RegVoiceAddress;
++            const Voice &voice = state.voices[index / 12u];
++            const uint32_t field = (index % 12u) / 4u;
++            const bool high = (index % 4u) == 0u;
++            if (field == 1u)
++                return static_cast<uint16_t>(high ? voice.loop >> 16 : voice.loop);
++            if (field == 2u)
++                return static_cast<uint16_t>(high ? voice.next >> 16 : voice.next);
++            return m_regs[offset / 2u];
++        }
++        if (local == RegEndx)
++            return static_cast<uint16_t>(state.endx);
++        if (local == RegEndx + 2u)
++            return static_cast<uint16_t>((state.endx >> 16) & 0xFFu);
++        return m_regs[offset / 2u];
++    }
++
++    void Spu2::write16(uint32_t offset, uint16_t value)
++    {
++        offset &= RegisterSize - 2u;
++        if (offset >= RegVolumes)
++        {
++            m_regs[offset / 2u] = value;
++            return;
++        }
++
++        const int core = static_cast<int>(offset / CoreStride);
++        const uint32_t local = offset % CoreStride;
++        Core &state = m_cores[core];
++        m_regs[offset / 2u] = value;
++
++        if (local >= RegVoiceAddress && local < RegVoiceAddressEnd)
++        {
++            const uint32_t index = local - RegVoiceAddress;
++            Voice &voice = state.voices[index / 12u];
++            const uint32_t field = (index % 12u) / 4u;
++            const bool high = (index % 4u) == 0u;
++            uint32_t *target = field == 1u ? &voice.loop : field == 2u ? &voice.next : nullptr;
++            if (target)
++            {
++                *target = high ? (*target & 0xFFFFu) | (static_cast<uint32_t>(value & 0xFu) << 16)
++                               : (*target & 0xF0000u) | (value & 0xFFF8u);
++                if (field == 1u)
++                    voice.loopWritten = true;
++            }
++            return;
++        }
++
++        switch (local)
++        {
++        case RegKon: keyOn(core, value); break;
++        case RegKon + 2u: keyOn(core, static_cast<uint32_t>(value & 0xFFu) << 16); break;
++        case RegKoff: keyOff(core, value); break;
++        case RegKoff + 2u: keyOff(core, static_cast<uint32_t>(value & 0xFFu) << 16); break;
++        case RegTsa:
++        case RegTsa + 2u: state.transfer = address(core, RegTsa); break;
++        case RegData:
++            checkIrq(state.transfer, 1u);
++            m_ram[state.transfer] = value;
++            state.transfer = (state.transfer + 1u) & (RamWords - 1u);
++            break;
++        case RegAttr:
++            if (!(value & AttrIrqEnable))
++            {
++                state.irqRaised = false;
++                m_regs[RegIrqInfo / 2u] &= static_cast<uint16_t>(~(4u << core));
++            }
++            state.transfer = address(core, RegTsa);
++            if (value & 0x30u)
++                m_regs[(offset - RegAttr + RegStatx) / 2u] |= 0x80u;
++            break;
++        case RegAdmas:
++            if (!(value & 3u))
++            {
++                state.stream = nullptr;
++                state.streamLeft = 0;
++            }
++            break;
++        case RegEndx: state.endx &= 0xFF0000u; break;
++        case RegEndx + 2u: state.endx &= 0xFFFFu; break;
++        default: break;
++        }
++    }
++
++    void Spu2::checkIrq(uint32_t first, uint32_t words)
++    {
++        for (int core = 0; core < 2; ++core)
++        {
++            if (!(reg(core, RegAttr) & AttrIrqEnable) || m_cores[core].irqRaised)
++                continue;
++            const uint32_t irqa = address(core, RegIrqa);
++            if (((irqa - first) & (RamWords - 1u)) >= words)
++                continue;
++            m_cores[core].irqRaised = true;
++            m_regs[RegIrqInfo / 2u] |= static_cast<uint16_t>(4u << core);
++            m_pending.spu = true;
++        }
++    }
++
++    void Spu2::keyOn(int core, uint32_t voices)
++    {
++        Core &state = m_cores[core];
++        for (uint32_t i = 0; i < 24u; ++i)
++        {
++            if (!(voices & (1u << i)))
++                continue;
++            Voice &voice = state.voices[i];
++            const uint32_t start = address(core, RegVoiceAddress + i * 12u) & ~7u;
++            voice = {};
++            voice.next = start;
++            voice.loop = start;
++            voice.phase = Phase::Attack;
++            state.endx &= ~(1u << i);
++        }
++    }
++
++    void Spu2::keyOff(int core, uint32_t voices)
++    {
++        for (uint32_t i = 0; i < 24u; ++i)
++        {
++            Voice &voice = m_cores[core].voices[i];
++            if ((voices & (1u << i)) && voice.phase != Phase::Off)
++            {
++                voice.phase = Phase::Release;
++                voice.envelopeCounter = 0;
++            }
++        }
++    }
++
++    bool Spu2::dma(int core, std::span<uint8_t> ram, uint32_t source, uint32_t bytes, bool toSpu)
++    {
++        Core &state = m_cores[core];
++        if (source >= ram.size())
++            return false;
++        bytes = std::min<uint32_t>(bytes, static_cast<uint32_t>(ram.size()) - source);
++        m_regs[(RegStatx + static_cast<uint32_t>(core) * CoreStride) / 2u] |= 0x80u;
++
++        if (toSpu && (reg(core, RegAdmas) & (1u << core)))
++        {
++            state.stream = ram.data() + source;
++            state.streamAddress = source;
++            state.streamLeft = bytes;
++            // A metade que nao esta tocando recebe o primeiro pedaco ja.
++            refillStream(core, m_position < 0x100u ? 0x100u : 0u);
++            return true;
++        }
++
++        const uint32_t words = bytes / 2u;
++        checkIrq(state.transfer, words);
++        for (uint32_t i = 0; i < words; ++i)
++        {
++            const uint32_t target = (state.transfer + i) & (RamWords - 1u);
++            if (toSpu)
++                std::memcpy(&m_ram[target], ram.data() + source + i * 2u, 2u);
++            else
++                std::memcpy(ram.data() + source + i * 2u, &m_ram[target], 2u);
++        }
++        state.transfer = (state.transfer + words) & (RamWords - 1u);
++        return false;
++    }
++
++    void Spu2::refillStream(int core, uint32_t half)
++    {
++        Core &state = m_cores[core];
++        if (!state.stream)
++            return;
++        if (state.streamLeft == 0u)
++        {
++            state.stream = nullptr;
++            m_pending.dma[core] = true;
++            return;
++        }
++        // 0x100 amostras da esquerda seguidas de 0x100 da direita.
++        const uint32_t base = 0x2000u + static_cast<uint32_t>(core) * 0x400u + half;
++        for (uint32_t side = 0; side < 2u; ++side)
++        {
++            const uint32_t count = std::min<uint32_t>(state.streamLeft, 0x200u);
++            std::memset(&m_ram[base + side * 0x200u], 0, 0x200u);
++            std::memcpy(&m_ram[base + side * 0x200u], state.stream, count);
++            state.stream += count;
++            state.streamAddress += count;
++            state.streamLeft -= count;
++        }
++    }
++
++    bool Spu2::autoDmaPosition(int core, uint32_t &result) const
++    {
++        if (!m_cores[core].stream)
++            return false;
++        result = m_cores[core].streamAddress;
++        return true;
++    }
++
++    void Spu2::decodeBlock(int core, int index)
++    {
++        static constexpr int32_t kFilters[5][2] = {{0, 0}, {60, 0}, {115, -52}, {98, -55}, {122, -60}};
++
++        Core &state = m_cores[core];
++        Voice &voice = state.voices[index];
++
++        if (voice.flags & 1u) // fim do bloco anterior
++        {
++            state.endx |= 1u << index;
++            voice.next = voice.loop;
++            if (!(voice.flags & 2u))
++            {
++                voice.phase = Phase::Off;
++                voice.envelope = 0;
++            }
++        }
++
++        const uint32_t start = voice.next & (RamWords - 1u) & ~7u;
++        checkIrq(start, 8u);
++        const uint16_t header = m_ram[start];
++        voice.flags = static_cast<uint8_t>(header >> 8);
++        if ((voice.flags & 4u) && !voice.loopWritten)
++            voice.loop = start;
++
++        const int shift = std::min<int>(header & 0xF, 12);
++        const int filter = std::min<int>((header >> 4) & 0xF, 4);
++        for (int sample = 0; sample < 28; ++sample)
++        {
++            const uint16_t word = m_ram[(start + 1u + static_cast<uint32_t>(sample / 4)) & (RamWords - 1u)];
++            const int nibble = (word >> ((sample % 4) * 4)) & 0xF;
++            int32_t value = static_cast<int16_t>(nibble << 12) >> shift;
++            value += (voice.history1 * kFilters[filter][0] + voice.history2 * kFilters[filter][1] + 32) >> 6;
++            value = clamp16(value);
++            voice.history2 = voice.history1;
++            voice.history1 = value;
++            voice.block[sample] = static_cast<int16_t>(value);
++        }
++        voice.next = (start + 8u) & (RamWords - 1u);
++        voice.index = 0;
++    }
++
++    void Spu2::stepEnvelope(Voice &voice, uint16_t adsr1, uint16_t adsr2)
++    {
++        bool decreasing = false;
++        bool exponential = false;
++        int shift = 0;
++        int32_t step = 0;
++        int32_t target = 0;
++        switch (voice.phase)
++        {
++        case Phase::Attack:
++            exponential = (adsr1 & 0x8000u) != 0u;
++            shift = (adsr1 >> 10) & 0x1F;
++            step = 7 - ((adsr1 >> 8) & 3);
++            target = 0x7FFF;
++            break;
++        case Phase::Decay:
++            decreasing = exponential = true;
++            shift = (adsr1 >> 4) & 0xF;
++            step = -8;
++            target = ((adsr1 & 0xF) + 1) << 11;
++            break;
++        case Phase::Sustain:
++            exponential = (adsr2 & 0x8000u) != 0u;
++            decreasing = (adsr2 & 0x4000u) != 0u;
++            shift = (adsr2 >> 8) & 0x1F;
++            step = 7 - ((adsr2 >> 6) & 3);
++            if (decreasing)
++                step = ~step;
++            break;
++        case Phase::Release:
++            decreasing = true;
++            exponential = (adsr2 & 0x20u) != 0u;
++            shift = adsr2 & 0x1F;
++            step = -8;
++            break;
++        case Phase::Off:
++            return;
++        }
++
++        uint32_t increment = 0x8000u >> std::max(0, shift - 11);
++        int32_t delta = step << std::max(0, 11 - shift);
++        if (exponential)
++        {
++            if (!decreasing && voice.envelope > 0x6000)
++                increment >>= 2;
++            if (decreasing)
++                delta = static_cast<int16_t>((delta * voice.envelope) >> 15);
++        }
++        voice.envelopeCounter += std::max<uint32_t>(1u, increment);
++        if (voice.envelopeCounter >= 0x8000u)
++        {
++            voice.envelopeCounter = 0;
++            voice.envelope = std::clamp(voice.envelope + delta, 0, 0x7FFF);
++        }
++
++        if (voice.phase == Phase::Sustain)
++            return;
++        if ((!decreasing && voice.envelope >= target) || (decreasing && voice.envelope <= target))
++        {
++            if (voice.phase == Phase::Attack)
++                voice.phase = Phase::Decay;
++            else if (voice.phase == Phase::Decay)
++                voice.phase = Phase::Sustain;
++            else
++                voice.phase = Phase::Off;
++        }
++    }
++
++    void Spu2::mixVoices(int core, int32_t (&dry)[2], int32_t (&wet)[2])
++    {
++        Core &state = m_cores[core];
++        const uint32_t noise = mask(core, RegNon);
++        const uint32_t dryLeft = mask(core, RegVmixL);
++        const uint32_t dryRight = mask(core, RegVmixR);
++        const uint32_t wetLeft = mask(core, RegVmixEL);
++        const uint32_t wetRight = mask(core, RegVmixER);
++
++        for (int i = 0; i < 24; ++i)
++        {
++            Voice &voice = state.voices[i];
++            const uint32_t base = static_cast<uint32_t>(i) * 16u;
++            // Simplificacao: voz parada nao continua lendo a memoria (no console ainda poderia disparar a IRQ).
++            if (voice.phase == Phase::Off)
++                continue;
++
++            voice.counter += std::min<uint32_t>(reg(core, base + 4u), 0x3FFFu);
++            while (voice.counter >= 0x1000u && voice.phase != Phase::Off)
++            {
++                voice.counter -= 0x1000u;
++                if (voice.index >= 28u)
++                    decodeBlock(core, i);
++                voice.previous = voice.current;
++                voice.current = voice.block[voice.index++];
++            }
++            if (voice.phase == Phase::Off)
++                continue;
++
++            int32_t sample = voice.previous +
++                             (((voice.current - voice.previous) * static_cast<int32_t>(voice.counter)) >> 12);
++            if (noise & (1u << i))
++                sample = static_cast<int16_t>(m_noise);
++
++            stepEnvelope(voice, reg(core, base + 6u), reg(core, base + 8u));
++            sample = (sample * voice.envelope) >> 15;
++            const int32_t left = (sample * volume(reg(core, base + 0u))) >> 15;
++            const int32_t right = (sample * volume(reg(core, base + 2u))) >> 15;
++            if (dryLeft & (1u << i))
++                dry[0] += left;
++            if (dryRight & (1u << i))
++                dry[1] += right;
++            if (wetLeft & (1u << i))
++                wet[0] += left;
++            if (wetRight & (1u << i))
++                wet[1] += right;
++        }
++    }
++
++    // Reverb do SPU2 (como no PCSX2): filtro a 24 kHz, um lado por amostra, com FIR de 39 pontos na
++    // descida e na subida. A area de trabalho e circular, entre ESA e EEA.
++    void Spu2::reverb(int core, const int32_t (&input)[2], int32_t (&output)[2])
++    {
++        static constexpr int32_t kTaps = 39;
++        static constexpr int32_t kFir[kTaps] = {-1, 0, 2, 0, -10, 0, 35, 0, -103, 0, 266, 0, -616, 0, 1332, 0,
++                                                -2960, 0, 10246, 16384, 10246, 0, -2960, 0, 1332, 0, -616, 0,
++                                                266, 0, -103, 0, 35, 0, -10, 0, 2, 0, -1};
++        output[0] = output[1] = 0;
++        Core &state = m_cores[core];
++        const uint32_t start = address(core, RegEsa);
++        const uint32_t high = (static_cast<uint32_t>(reg(core, RegEea)) & 0xFu) << 16;
++        if (start >= (high | 0xFFF8u))
++            return;
++        const uint32_t size = (high | 0xFFFFu) - start + 1u;
++
++        const uint32_t position = state.reverbPosition;
++        for (int side = 0; side < 2; ++side)
++            state.down[side][position] = state.down[side][position | 64u] = static_cast<int16_t>(clamp16(input[side]));
++
++        const uint32_t right = m_samples & 1u;
++        const uint32_t first = (position - kTaps) & 63u;
++        int32_t in = 0;
++        for (int32_t i = 0; i < kTaps; ++i)
++            in += state.down[right][first + i] * kFir[i];
++        in = clamp16(in >> 15);
++
++        const auto at = [&](uint32_t offset)
++        { return (start + ((m_samples >> 1) + offset) % size) & (RamWords - 1u); };
++        const uint32_t side = right * 2u * 2u; // registrador do lado direito vem 4 bytes depois
++        const uint32_t cross = (right ^ 1u) * 4u;
++        const uint32_t sameSource = at(address(core, RegSameSrc + side));
++        const uint32_t sameTarget = at(address(core, RegSameDst + side));
++        const uint32_t samePrevious = at(address(core, RegSameDst + side) - 1u);
++        const uint32_t diffSource = at(address(core, RegDiffSrc + cross));
++        const uint32_t diffTarget = at(address(core, RegDiffDst + side));
++        const uint32_t diffPrevious = at(address(core, RegDiffDst + side) - 1u);
++        const uint32_t comb1 = at(address(core, RegComb1 + side));
++        const uint32_t comb2 = at(address(core, RegComb2 + side));
++        const uint32_t comb3 = at(address(core, RegComb3 + side));
++        const uint32_t comb4 = at(address(core, RegComb4 + side));
++        const uint32_t apf1Source = at(address(core, RegApf1Dst + side) - address(core, RegApf1Size));
++        const uint32_t apf1Target = at(address(core, RegApf1Dst + side));
++        const uint32_t apf2Source = at(address(core, RegApf2Dst + side) - address(core, RegApf2Size));
++        const uint32_t apf2Target = at(address(core, RegApf2Dst + side));
++        for (const uint32_t touched : {sameSource, sameTarget, samePrevious, diffSource, diffTarget, diffPrevious, comb1,
++                                       comb2, comb3, comb4, apf1Source, apf1Target, apf2Source, apf2Target})
++            checkIrq(touched, 1u);
++
++        // IIR, COMB1..4, WALL, APF1, APF2, IN_L, IN_R
++        const uint32_t coefficients = (RegCoefficients + static_cast<uint32_t>(core) * 0x28u) / 2u;
++        const auto coefficient = [&](uint32_t index)
++        { return static_cast<int32_t>(static_cast<int16_t>(m_regs[coefficients + index])); };
++        const auto sample = [&](uint32_t target)
++        { return static_cast<int32_t>(static_cast<int16_t>(m_ram[target])); };
++        const auto mul = [](int32_t a, int32_t b)
++        { return static_cast<int32_t>((static_cast<int64_t>(a) * b) >> 15); };
++
++        in = mul(coefficient(8u + right), in);
++        const int32_t same = mul(coefficient(0u), in + mul(coefficient(5u), sample(sameSource)) - sample(samePrevious)) +
++                             sample(samePrevious);
++        const int32_t diff = mul(coefficient(0u), in + mul(coefficient(5u), sample(diffSource)) - sample(diffPrevious)) +
++                             sample(diffPrevious);
++        int32_t value = mul(coefficient(1u), sample(comb1)) + mul(coefficient(2u), sample(comb2)) +
++                        mul(coefficient(3u), sample(comb3)) + mul(coefficient(4u), sample(comb4));
++        const int32_t apf1 = value - mul(coefficient(6u), sample(apf1Source));
++        value = sample(apf1Source) + mul(coefficient(6u), apf1);
++        const int32_t apf2 = value - mul(coefficient(7u), sample(apf2Source));
++        value = sample(apf2Source) + mul(coefficient(7u), apf2);
++
++        if (reg(core, RegAttr) & AttrEffectEnable)
++        {
++            m_ram[sameTarget] = static_cast<uint16_t>(clamp16(same));
++            m_ram[diffTarget] = static_cast<uint16_t>(clamp16(diff));
++            m_ram[apf1Target] = static_cast<uint16_t>(clamp16(apf1));
++            m_ram[apf2Target] = static_cast<uint16_t>(clamp16(apf2));
++        }
++
++        state.up[right][position] = state.up[right][position | 64u] = static_cast<int16_t>(clamp16(value));
++        state.up[right ^ 1u][position] = state.up[right ^ 1u][position | 64u] = 0;
++        state.reverbPosition = (position + 1u) & 63u;
++
++        const uint32_t from = (state.reverbPosition - kTaps) & 63u;
++        for (int channel = 0; channel < 2; ++channel)
++        {
++            int32_t sum = 0;
++            for (int32_t i = 0; i < kTaps; ++i)
++                sum += state.up[channel][from + i] * std::clamp(kFir[i] * 2, -0x8000, 0x7FFF);
++            output[channel] = clamp16(sum >> 15);
++        }
++    }
++
++    void Spu2::advance(uint64_t iopCycle, std::vector<int16_t> &out)
++    {
++        constexpr uint64_t kMaxBacklog = 12000u * CyclesPerSample; // 250 ms
++        if (iopCycle < m_cycle)
++            m_cycle = iopCycle;
++        else if (iopCycle - m_cycle > kMaxBacklog)
++            m_cycle = iopCycle - kMaxBacklog;
++        while (iopCycle - m_cycle >= CyclesPerSample)
++        {
++            m_cycle += CyclesPerSample;
++            m_noise = (m_noise >> 1) ^ ((0u - (m_noise & 1u)) & 0xB400u);
++
++            int32_t output[2] = {0, 0};
++            for (int core = 0; core < 2; ++core)
++            {
++                int32_t voiceDry[2] = {0, 0};
++                int32_t voiceWet[2] = {0, 0};
++                mixVoices(core, voiceDry, voiceWet);
++
++                const uint32_t volumes = (RegVolumes + static_cast<uint32_t>(core) * 0x28u) / 2u;
++                const uint32_t input = 0x2000u + static_cast<uint32_t>(core) * 0x400u + m_position;
++                checkIrq(input, 1u);
++                checkIrq(input + 0x200u, 1u);
++                const uint16_t mmix = reg(core, RegMmix);
++                int32_t dry[2];
++                int32_t wet[2];
++                for (int side = 0; side < 2; ++side)
++                {
++                    // Os volumes de entrada, externa e de efeito sao de 16 bits diretos, sem o dobro das vozes.
++                    const int32_t data = (static_cast<int16_t>(m_ram[input + static_cast<uint32_t>(side) * 0x200u]) *
++                                          static_cast<int16_t>(m_regs[volumes + 6u + side])) >> 15;
++                    // O nucleo 0 entra pela entrada externa do nucleo 1.
++                    const int32_t external =
++                        core == 1 ? (output[side] * static_cast<int16_t>(m_regs[volumes + 4u + side])) >> 15 : 0;
++                    // Portas do MMIX: bits pares sao a direita.
++                    const int shift = side == 0 ? 1 : 0;
++                    dry[side] = (mmix & (0x400u << shift) ? voiceDry[side] : 0) +
++                                (mmix & (0x040u << shift) ? data : 0) + (mmix & (0x004u << shift) ? external : 0);
++                    wet[side] = (mmix & (0x100u << shift) ? voiceWet[side] : 0) +
++                                (mmix & (0x010u << shift) ? data : 0) + (mmix & (0x001u << shift) ? external : 0);
++                }
++
++                int32_t effect[2];
++                reverb(core, wet, effect);
++                for (int side = 0; side < 2; ++side)
++                {
++                    const int32_t mixed =
++                        clamp16(dry[side] + ((effect[side] * static_cast<int16_t>(m_regs[volumes + 2u + side])) >> 15));
++                    output[side] = (mixed * volume(m_regs[volumes + side])) >> 15;
++                }
++            }
++            ++m_samples;
++            out.push_back(static_cast<int16_t>(clamp16(output[0])));
++            out.push_back(static_cast<int16_t>(clamp16(output[1])));
++
++            m_position = (m_position + 1u) & 0x1FFu;
++            if (m_position == 0u)
++                for (int core = 0; core < 2; ++core)
++                    refillStream(core, 0x100u);
++            else if (m_position == 0x100u)
++                for (int core = 0; core < 2; ++core)
++                    refillStream(core, 0u);
++        }
++    }
++
++    Spu2::Interrupts Spu2::takeInterrupts()
++    {
++        const Interrupts result = m_pending;
++        m_pending = {};
++        return result;
++    }
++}
+diff --git a/ps2xIOP/src/emulator/core/iop_spu2.h b/ps2xIOP/src/emulator/core/iop_spu2.h
+new file mode 100644
+--- /dev/null
++++ b/ps2xIOP/src/emulator/core/iop_spu2.h
+@@ -0,0 +1,107 @@
++#pragma once
++
++// SPU2 do PS2: 2 nucleos de 24 vozes, 2 MB de memoria de som, DMA, AutoDMA e interrupcoes.
++// Mapa de registradores e comportamento conferidos no SPU2 do PCSX2 (GPL-3.0+).
++// Nao emulados: modulacao de pitch e varredura de volume.
++
++#include <array>
++#include <cstddef>
++#include <cstdint>
++#include <span>
++#include <vector>
++
++namespace ps2x::iop::detail
++{
++    class Spu2
++    {
++    public:
++        static constexpr uint32_t RegisterSize = 0x800u;
++        static constexpr uint32_t CyclesPerSample = 768u; // 36,864 MHz / 48 kHz
++
++        struct Interrupts
++        {
++            bool spu = false;
++            bool dma[2] = {false, false};
++        };
++
++        Spu2();
++        void reset();
++
++        [[nodiscard]] uint16_t read16(uint32_t offset) const;
++        void write16(uint32_t offset, uint16_t value);
++
++        // Transferencia pelo canal do nucleo. Devolve true quando e AutoDMA: a interrupcao de fim
++        // sai de takeInterrupts(), no ritmo em que o som e tocado.
++        bool dma(int core, std::span<uint8_t> ram, uint32_t address, uint32_t bytes, bool toSpu);
++
++        // Gera audio ate o ciclo de IOP informado. Estereo 16 bits a 48 kHz em out.
++        void advance(uint64_t iopCycle, std::vector<int16_t> &out);
++        [[nodiscard]] Interrupts takeInterrupts();
++        // Posicao atual do AutoDMA, para o MADR que alguns drivers acompanham.
++        [[nodiscard]] bool autoDmaPosition(int core, uint32_t &address) const;
++
++    private:
++        enum class Phase : uint8_t
++        {
++            Off,
++            Attack,
++            Decay,
++            Sustain,
++            Release
++        };
++
++        struct Voice
++        {
++            uint32_t next = 0; // endereco do proximo bloco, em palavras de 16 bits
++            uint32_t loop = 0;
++            uint32_t counter = 0; // posicao fracionaria (0x1000 = 1 amostra)
++            uint32_t envelopeCounter = 0;
++            int32_t envelope = 0;
++            int32_t history1 = 0;
++            int32_t history2 = 0;
++            int32_t previous = 0;
++            int32_t current = 0;
++            std::array<int16_t, 28> block{};
++            uint8_t index = 28;
++            uint8_t flags = 0;
++            Phase phase = Phase::Off;
++            bool loopWritten = false;
++        };
++
++        struct Core
++        {
++            std::array<Voice, 24> voices{};
++            uint32_t transfer = 0;
++            uint32_t endx = 0;
++            const uint8_t *stream = nullptr; // AutoDMA em andamento
++            uint32_t streamAddress = 0;
++            uint32_t streamLeft = 0; // bytes
++            bool irqRaised = false;
++            // Reverb: historico do reamostrador 48 kHz <-> 24 kHz (duplicado para ler sem dar a volta).
++            int16_t down[2][128] = {};
++            int16_t up[2][128] = {};
++            uint32_t reverbPosition = 0;
++        };
++
++        [[nodiscard]] uint16_t reg(int core, uint32_t offset) const;
++        [[nodiscard]] uint32_t address(int core, uint32_t offset) const;
++        [[nodiscard]] uint32_t mask(int core, uint32_t offset) const;
++        void checkIrq(uint32_t first, uint32_t words);
++        void keyOn(int core, uint32_t voices);
++        void keyOff(int core, uint32_t voices);
++        void decodeBlock(int core, int voice);
++        void stepEnvelope(Voice &voice, uint16_t adsr1, uint16_t adsr2);
++        void mixVoices(int core, int32_t (&dry)[2], int32_t (&wet)[2]);
++        void reverb(int core, const int32_t (&input)[2], int32_t (&output)[2]);
++        void refillStream(int core, uint32_t half);
++
++        std::vector<uint16_t> m_ram;
++        std::array<uint16_t, RegisterSize / 2u> m_regs{};
++        std::array<Core, 2> m_cores{};
++        Interrupts m_pending;
++        uint64_t m_cycle = 0;
++        uint32_t m_position = 0; // posicao nos buffers de AutoDMA (0..0x1FF)
++        uint32_t m_noise = 1;
++        uint32_t m_samples = 0; // amostras geradas; define o lado do reverb e a posicao na area de efeito
++    };
++}
+diff --git a/ps2xRecomp/src/lib/mmi_translator.cpp b/ps2xRecomp/src/lib/mmi_translator.cpp
+--- a/ps2xRecomp/src/lib/mmi_translator.cpp
++++ b/ps2xRecomp/src/lib/mmi_translator.cpp
+@@ -107,12 +107,13 @@
+                 "SET_GPR_U64(ctx, {}, out); "
+                 "}}",
+                 rs, rd);
++        // EE halfword shifts use sa[3:0]; SSE zeroes/sign-fills counts above 15.
+         case MMI_PSLLH:
+-            return fmt::format("SET_GPR_VEC(ctx, {}, _mm_slli_epi16(GPR_VEC(ctx, {}), {}));", rd, rt, sa);
++            return fmt::format("SET_GPR_VEC(ctx, {}, _mm_slli_epi16(GPR_VEC(ctx, {}), {}));", rd, rt, sa & 0xF);
+         case MMI_PSRLH:
+-            return fmt::format("SET_GPR_VEC(ctx, {}, _mm_srli_epi16(GPR_VEC(ctx, {}), {}));", rd, rt, sa);
++            return fmt::format("SET_GPR_VEC(ctx, {}, _mm_srli_epi16(GPR_VEC(ctx, {}), {}));", rd, rt, sa & 0xF);
+         case MMI_PSRAH:
+-            return fmt::format("SET_GPR_VEC(ctx, {}, _mm_srai_epi16(GPR_VEC(ctx, {}), {}));", rd, rt, sa);
++            return fmt::format("SET_GPR_VEC(ctx, {}, _mm_srai_epi16(GPR_VEC(ctx, {}), {}));", rd, rt, sa & 0xF);
+         case MMI_PSLLW:
+             return fmt::format("SET_GPR_VEC(ctx, {}, _mm_slli_epi32(GPR_VEC(ctx, {}), {}));", rd, rt, sa);
+         case MMI_PSRLW:
 diff --git a/ps2xRecomp/src/lib/vu_translation_helpers.cpp b/ps2xRecomp/src/lib/vu_translation_helpers.cpp
 --- a/ps2xRecomp/src/lib/vu_translation_helpers.cpp
 +++ b/ps2xRecomp/src/lib/vu_translation_helpers.cpp
-@@ -792,7 +792,9 @@
+@@ -169,17 +169,18 @@
+ 
+     std::string CodeGenerator::translateVU_VCALLMSR(const Instruction &inst)
+     {
+-        // VCALLMSR calls a VU0 microprogram at address stored in integer register
+-        uint8_t vis_reg_idx = inst.rd; // Source integer register (vis)
++        // VCALLMSR always starts the VU0 microprogram at CMSAR0. The assembler spells the
++        // operand "vi27" because CMSAR0 is control register 27, but vi[] only holds the
++        // 16 integer registers; CTC2/CFC2 keep CMSAR0 in ctx->vu0_cmsar0, so read it there.
++        (void)inst;
+ 
+         return fmt::format(
+             "{{ "
+-            "    uint16_t instr_index = ctx->vi[{}] & 0x1FF; "             // Get instruction index from VI[IS], mask to 9 bits
+-            "    uint32_t target_byte_addr = (uint32_t)instr_index << 3; " // Convert to byte address
++            "    uint16_t instr_index = static_cast<uint16_t>(ctx->vu0_cmsar0 & 0x1FF); " // CMSAR0 holds an instruction index, mask to 9 bits
++            "    uint32_t target_byte_addr = (uint32_t)instr_index << 3; "                // Convert to byte address
+             "    ctx->vu0_pc = target_byte_addr; "
+             "    runtime->vu0StartMicroProgram(rdram, ctx, target_byte_addr); "
+-            "}}",
+-            vis_reg_idx);
++            "}}");
+     }
+ 
+     std::string CodeGenerator::translateVU_VRNEXT(const Instruction &inst)
+@@ -792,7 +793,9 @@
  
      std::string CodeGenerator::translateVU_VSQI(const Instruction &inst)
      {
@@ -12,7 +1064,7 @@ diff --git a/ps2xRecomp/src/lib/vu_translation_helpers.cpp b/ps2xRecomp/src/lib/
          uint8_t dest_mask = inst.vectorInfo.vectorField;
          // VSQI stores to VU0 data memory, not EE RDRAM. Using WRITE128 wrote the
          // quadword to guest address 0x000-0xFF0 instead, so the VU0 program that
-@@ -803,7 +805,7 @@
+@@ -803,7 +806,7 @@
                             "runtime->writeVu0Data(addr, res); "
                             "ctx->vi[{}] = (ctx->vi[{}] + 1) & 0x3FF; }}",
                             vis,
@@ -21,7 +1073,7 @@ diff --git a/ps2xRecomp/src/lib/vu_translation_helpers.cpp b/ps2xRecomp/src/lib/
                             (dest_mask & 0x1) ? -1 : 0, (dest_mask & 0x2) ? -1 : 0,
                             (dest_mask & 0x4) ? -1 : 0, (dest_mask & 0x8) ? -1 : 0,
                             vis, vis);
-@@ -827,7 +829,9 @@
+@@ -827,7 +830,9 @@
  
      std::string CodeGenerator::translateVU_VSQD(const Instruction &inst)
      {
@@ -32,7 +1084,7 @@ diff --git a/ps2xRecomp/src/lib/vu_translation_helpers.cpp b/ps2xRecomp/src/lib/
          uint8_t dest_mask = inst.vectorInfo.vectorField;
          return fmt::format("{{ ctx->vi[{}] = (ctx->vi[{}] - 1) & 0x3FF; "
                             "uint32_t addr = ((uint32_t)(ctx->vi[{}] & 0x3FF)) << 4; "
-@@ -836,7 +840,7 @@
+@@ -836,7 +841,7 @@
                             "runtime->writeVu0Data(addr, res); }}",
                             vis, vis,
                             vis,
@@ -67,6 +1119,14 @@ diff --git a/ps2xRuntime/CMakeLists.txt b/ps2xRuntime/CMakeLists.txt
  
      # Link against the import libraries shipped with the Windows DLLs.
      add_library(ffmpeg_avcodec STATIC IMPORTED GLOBAL)
+@@ -385,6 +394,7 @@
+     src/lib/gs/gs_cpu_backend.cpp
+     src/lib/ps2_iop_host.cpp
+     src/lib/ps2_memory.cpp
++    src/lib/ps2_mtvu.cpp
+     src/lib/ps2_pad.cpp
+     src/lib/ps2_rom_device.cpp
+     src/lib/ps2_vfs.cpp
 diff --git a/ps2xRuntime/include/ps2_runtime.h b/ps2xRuntime/include/ps2_runtime.h
 --- a/ps2xRuntime/include/ps2_runtime.h
 +++ b/ps2xRuntime/include/ps2_runtime.h
@@ -131,6 +1191,40 @@ diff --git a/ps2xRuntime/include/ps2_runtime.h b/ps2xRuntime/include/ps2_runtime
  
  public:
      std::atomic<uint32_t> m_debugPc{0};
+diff --git a/ps2xRuntime/include/ps2_runtime_macros.h b/ps2xRuntime/include/ps2_runtime_macros.h
+--- a/ps2xRuntime/include/ps2_runtime_macros.h
++++ b/ps2xRuntime/include/ps2_runtime_macros.h
+@@ -312,6 +312,21 @@
+     return ps2_fall_normal(a, b, r) ? r : ps2_frsqrt_slow(a, b);
+ }
+ 
++// CVT.S.W rounds toward zero: an integer with more than 24 significant bits loses its low bits instead of
++// rounding to the nearest float (0x7FFFFFFF gives 0x4EFFFFFF, not 2^31). Checked against ps2autotests
++// tests/cpu/ee_fpu/convert.expected.
++inline float ps2_cvt_s_w(int32_t value)
++{
++    // Every integer below 2^24 in magnitude is exact as a float.
++    if (static_cast<uint32_t>(value) + 0x01000000u <= 0x02000000u)
++        return static_cast<float>(value);
++    uint32_t magnitude = value < 0 ? 0u - static_cast<uint32_t>(value) : static_cast<uint32_t>(value);
++    const int dropped = std::bit_width(magnitude) - 24;
++    magnitude &= ~((1u << dropped) - 1u);
++    const float truncated = static_cast<float>(magnitude);
++    return value < 0 ? -truncated : truncated;
++}
++
+ enum class Ps2VecOp
+ {
+     Add,
+@@ -893,7 +908,7 @@
+ #define FPU_TRUNC_W_S(a) ((int32_t)(float)(a))
+ #define FPU_CEIL_W_S(a) ((int32_t)ceilf((float)(a)))
+ #define FPU_FLOOR_W_S(a) ((int32_t)floorf((float)(a)))
+-#define FPU_CVT_S_W(a) ((float)(int32_t)(a))
++#define FPU_CVT_S_W(a) ps2_cvt_s_w((int32_t)(a))
+ #define FPU_CVT_S_L(a) ((float)(int64_t)(a))
+ // R5900 CVT.W.S always truncates toward zero; outside the int32 range it saturates by sign.
+ // Rounding to nearest here made the collision grid skip cells (FUN_001ad6a0).
 diff --git a/ps2xRuntime/include/ps2x/state_io.h b/ps2xRuntime/include/ps2x/state_io.h
 new file mode 100644
 --- /dev/null
@@ -453,10 +1547,22 @@ diff --git a/ps2xRuntime/include/runtime/ee_scheduler.h b/ps2xRuntime/include/ru
      uint64_t m_sliceEndCycle = kDefaultTimeSliceCycles;
      std::thread::id m_executorThread{};
      std::atomic<bool> m_running{false};
+diff --git a/ps2xRuntime/include/runtime/ps2_audio.h b/ps2xRuntime/include/runtime/ps2_audio.h
+--- a/ps2xRuntime/include/runtime/ps2_audio.h
++++ b/ps2xRuntime/include/runtime/ps2_audio.h
+@@ -26,6 +26,8 @@
+     bool beginPcmStream(uint32_t sampleRate, uint32_t channels);
+     bool appendPcmStream(const int16_t *pcm, uint32_t frameCount, uint32_t sampleRate, uint32_t channels);
+     void endPcmStream();
++    // Saida do SPU2 emulado no IOP: estereo intercalado, 16 bits, 48 kHz.
++    void pushSpuSamples(const int16_t *stereo, uint32_t frames);
+     void setAudioReady(bool ready) { m_audioReady = ready; }
+ 
+ private:
 diff --git a/ps2xRuntime/include/runtime/ps2_memory.h b/ps2xRuntime/include/runtime/ps2_memory.h
 --- a/ps2xRuntime/include/runtime/ps2_memory.h
 +++ b/ps2xRuntime/include/runtime/ps2_memory.h
-@@ -329,6 +329,9 @@
+@@ -329,9 +329,12 @@
      uint8_t *getVU0Code() { return m_vu0Code; }
      const uint8_t *getVU0Code() const { return m_vu0Code; }
      uint8_t *getVU0Data() { return m_vu0Data; }
@@ -465,10 +1571,18 @@ diff --git a/ps2xRuntime/include/runtime/ps2_memory.h b/ps2xRuntime/include/runt
 +    void drainMfifo();
      const uint8_t *getVU0Data() const { return m_vu0Data; }
  
-     bool isPath3Masked() const { return m_path3Masked; }
-@@ -411,6 +414,11 @@
+-    bool isPath3Masked() const { return m_path3Masked; }
++    bool isPath3Masked() const { return m_path3MaskedStat; }
+     void flushMaskedPath3Packets(bool drainImmediately = true);
+     void emitGifPackets(GifPathId pathId, const uint8_t *data, uint32_t sizeBytes, bool drainImmediately, bool path2DirectHl);
+ 
+@@ -409,8 +412,14 @@
+     uint8_t *m_vu0Data = nullptr;
+     uint8_t *m_vu1Code = nullptr;
      uint8_t *m_vu1Data = nullptr;
-     bool m_path3Masked = false;
+-    bool m_path3Masked = false;
++    bool m_path3Masked = false;     // de quem processa o GIF (thread da VU1)
++    bool m_path3MaskedStat = false; // copia do EE, para GIF_STAT
      uint32_t m_vif1PendingPath2ImageQwc = 0u;
 +    // VIFcode com o bit i: a VIF1 para depois dele ate o jogo escrever STC em VIF1_FBRST.
 +    bool m_vif1IrqStall = false;
@@ -478,6 +1592,34 @@ diff --git a/ps2xRuntime/include/runtime/ps2_memory.h b/ps2xRuntime/include/runt
      bool m_vif1PendingPath2DirectHl = false;
      std::vector<uint8_t> m_vif1ImagePacketScratch;
      std::vector<std::vector<uint8_t>> m_path3MaskedFifo;
+diff --git a/ps2xRuntime/include/runtime/ps2_mtvu.h b/ps2xRuntime/include/runtime/ps2_mtvu.h
+new file mode 100644
+--- /dev/null
++++ b/ps2xRuntime/include/runtime/ps2_mtvu.h
+@@ -0,0 +1,23 @@
++// VU1 e envio de graficos numa thread propria (PS2X_MTVU=0 desliga).
++//
++// A thread do EE continua lendo o VIF1 (e tratando stalls e interrupcoes); o que escreve na VU1 ou no GS
++// vira um trabalho nesta fila, executado na ordem. Quem precisar ver o resultado chama wait().
++#ifndef PS2_MTVU_H
++#define PS2_MTVU_H
++
++#include <cstddef>
++#include <functional>
++
++namespace Ps2Mtvu
++{
++    // Ligada, e quem chama nao e a propria thread da VU1.
++    bool deferring();
++    // Enfileira o trabalho. So chamar com deferring() verdadeiro. bytes: dados que o trabalho segura.
++    void post(std::function<void()> job, size_t bytes);
++    // Executa agora (desligada ou ja na thread da VU1) ou enfileira.
++    void run(std::function<void()> job);
++    // Espera a fila esvaziar. Nao faz nada na thread da VU1. Nao chamar segurando locks do GS.
++    void wait();
++}
++
++#endif
 diff --git a/ps2xRuntime/include/runtime/ps2_profile.h b/ps2xRuntime/include/runtime/ps2_profile.h
 --- a/ps2xRuntime/include/runtime/ps2_profile.h
 +++ b/ps2xRuntime/include/runtime/ps2_profile.h
@@ -486,7 +1628,7 @@ diff --git a/ps2xRuntime/include/runtime/ps2_profile.h b/ps2xRuntime/include/run
  inline std::atomic<unsigned long long> vif1Ns{0};
  inline std::atomic<unsigned long long> gifNs{0};
 -inline std::atomic<unsigned long long> vu1Ns{0}, vu1Jobs{0}, vu1Cycles{0};
-+inline std::atomic<unsigned long long> vu1Ns{0}, iopNs{0}, vu1Jobs{0}, vu1Cycles{0};
++inline std::atomic<unsigned long long> vu1Ns{0}, iopNs{0}, vu1Jobs{0}, vu1Cycles{0}, mtvuWaitNs{0};
  inline std::atomic<unsigned long long> gifBytes{0};
  inline std::atomic<unsigned long long> gsSubmits{0}, gsVertices{0};
  // Time inside the GIF path that builds and enqueues one primitive's draw batch (subset of gifNs).
@@ -697,10 +1839,253 @@ new file mode 100644
 +    uint64_t m_generation = 0;
 +    bool m_stop = false;
 +};
+diff --git a/ps2xRuntime/src/lib/ps2_audio.cpp b/ps2xRuntime/src/lib/ps2_audio.cpp
+--- a/ps2xRuntime/src/lib/ps2_audio.cpp
++++ b/ps2xRuntime/src/lib/ps2_audio.cpp
+@@ -534,3 +534,70 @@
+     m_impl->activeSounds.clear();
+ #endif
+ }
++
++// Saida do SPU2: anel unico entre a thread do jogo (produz) e a do dispositivo de audio (consome).
++namespace
++{
++    struct SpuOutput
++    {
++        static constexpr size_t kCapacity = 16384u; // quadros (341 ms)
++        static constexpr size_t kStart = 3072u;     // folga antes de tocar (64 ms)
++        std::array<int16_t, kCapacity * 2u> data{};
++        std::atomic<size_t> written{0};
++        std::atomic<size_t> read{0};
++        AudioStream stream{};
++        bool open = false;
++        bool playing = false; // so a thread de audio usa
++    };
++    SpuOutput g_spuOutput;
++
++    void spuCallback(void *buffer, unsigned int frames)
++    {
++        SpuOutput &out = g_spuOutput;
++        auto *target = static_cast<int16_t *>(buffer);
++        size_t read = out.read.load(std::memory_order_relaxed);
++        const size_t available = out.written.load(std::memory_order_acquire) - read;
++        if (!out.playing && available >= SpuOutput::kStart)
++            out.playing = true;
++        const size_t count = out.playing ? std::min<size_t>(available, frames) : 0u;
++        for (size_t i = 0; i < count; ++i, ++read)
++        {
++            target[i * 2u] = out.data[(read % SpuOutput::kCapacity) * 2u];
++            target[i * 2u + 1u] = out.data[(read % SpuOutput::kCapacity) * 2u + 1u];
++        }
++        std::memset(target + count * 2u, 0, (frames - count) * 2u * sizeof(int16_t));
++        if (count < frames)
++            out.playing = false;
++        out.read.store(read, std::memory_order_release);
++    }
++}
++
++void PS2AudioBackend::pushSpuSamples(const int16_t *stereo, uint32_t frames)
++{
++#if defined(PLATFORM_VITA)
++    (void)stereo;
++    (void)frames;
++#else
++    if (!stereo || !m_audioReady || !IsAudioDeviceReady())
++        return;
++    SpuOutput &out = g_spuOutput;
++    if (!out.open)
++    {
++        out.stream = LoadAudioStream(48000, 16, 2);
++        if (out.stream.buffer == nullptr)
++            return;
++        out.open = true;
++        SetAudioStreamCallback(out.stream, &spuCallback);
++        PlayAudioStream(out.stream);
++    }
++    size_t written = out.written.load(std::memory_order_relaxed);
++    const size_t used = written - out.read.load(std::memory_order_acquire);
++    const size_t count = std::min<size_t>(frames, SpuOutput::kCapacity - used);
++    for (size_t i = 0; i < count; ++i, ++written)
++    {
++        out.data[(written % SpuOutput::kCapacity) * 2u] = stereo[i * 2u];
++        out.data[(written % SpuOutput::kCapacity) * 2u + 1u] = stereo[i * 2u + 1u];
++    }
++    out.written.store(written, std::memory_order_release);
++#endif
++}
+diff --git a/ps2xRuntime/src/lib/ps2_iop_host.cpp b/ps2xRuntime/src/lib/ps2_iop_host.cpp
+--- a/ps2xRuntime/src/lib/ps2_iop_host.cpp
++++ b/ps2xRuntime/src/lib/ps2_iop_host.cpp
+@@ -265,6 +265,11 @@
+                                             send.size,
+                                             receivePointer,
+                                             receive.size);
++}
++
++void PS2IopHostAdapter::audioSamples(const int16_t *stereo, uint32_t frames)
++{
++    m_runtime.audioBackend().pushSpuSamples(stereo, frames);
+ }
+ 
+ std::string PS2IopHostAdapter::hostPath(ps2x::iop::HostPathKind kind) const
+diff --git a/ps2xRuntime/src/lib/ps2_iop_host.h b/ps2xRuntime/src/lib/ps2_iop_host.h
+--- a/ps2xRuntime/src/lib/ps2_iop_host.h
++++ b/ps2xRuntime/src/lib/ps2_iop_host.h
+@@ -60,6 +60,7 @@
+                       uint32_t function,
+                       ps2x::iop::GuestBuffer send,
+                       ps2x::iop::GuestBuffer receive) override;
++    void audioSamples(const int16_t *stereo, uint32_t frames) override;
+ 
+     std::string hostPath(ps2x::iop::HostPathKind kind) const override;
+     std::string translateGuestPath(std::string_view path) const override;
 diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
 --- a/ps2xRuntime/src/lib/ps2_memory.cpp
 +++ b/ps2xRuntime/src/lib/ps2_memory.cpp
-@@ -1232,6 +1232,9 @@
+@@ -1,4 +1,5 @@
+ #include "runtime/ps2_memory.h"
++#include "runtime/ps2_mtvu.h"
+ #include "runtime/ps2_profile.h"
+ #include "runtime/ps2_address.h"
+ #include "runtime/gs/gs_frontend.h"
+@@ -202,6 +203,15 @@
+         uint32_t upper = 0;
+     };
+ 
++    // The inverse of ps2DmacAddressToEe, for the TADR/ASR registers a chain
++    // leaves behind: a scratchpad address reads back with bit 31 set.
++    inline uint32_t dmaRegisterAddress(uint32_t address)
++    {
++        return (address >= PS2_SCRATCHPAD_BASE && address < PS2_SCRATCHPAD_BASE + PS2_SCRATCHPAD_SIZE)
++                   ? 0x80000000u | (address - PS2_SCRATCHPAD_BASE)
++                   : address;
++    }
++
+     inline DmaTagView decodeDmaTag(uint64_t tag)
+     {
+         DmaTagView out{};
+@@ -247,6 +257,7 @@
+ 
+ PS2Memory::~PS2Memory()
+ {
++    Ps2Mtvu::wait();
+     if (m_rdram)
+     {
+         delete[] m_rdram;
+@@ -296,6 +307,7 @@
+ 
+ bool PS2Memory::initialize(size_t ramSize)
+ {
++    Ps2Mtvu::wait();
+     auto cleanup = [this]()
+     {
+         delete[] m_rdram;
+@@ -329,6 +341,7 @@
+     }
+     m_codeRegions.clear();
+     m_path3Masked = false;
++    m_path3MaskedStat = false;
+     m_path3MaskedFifo.clear();
+     m_vif1PendingPath2ImageQwc = 0u;
+     m_vif1PendingPath2DirectHl = false;
+@@ -559,11 +572,12 @@
+     {
+         return ptr;
+     }
+-    if (const uint8_t *ptr = mapRange(PS2_VU1_CODE_BASE, PS2_VU1_CODE_SIZE, m_vu1Code))
+-    {
+-        return ptr;
+-    }
+-    return mapRange(PS2_VU1_DATA_BASE, PS2_VU1_DATA_SIZE, m_vu1Data);
++    const uint8_t *vu1 = mapRange(PS2_VU1_CODE_BASE, PS2_VU1_CODE_SIZE, m_vu1Code);
++    if (!vu1)
++        vu1 = mapRange(PS2_VU1_DATA_BASE, PS2_VU1_DATA_SIZE, m_vu1Data);
++    if (vu1)
++        Ps2Mtvu::wait(); // o EE vai ler ou escrever a memoria da VU1
++    return vu1;
+ }
+ 
+ uint32_t PS2Memory::translateAddress(uint32_t virtualAddress)
+@@ -833,10 +847,13 @@
+ 
+ __m128i PS2Memory::read128(uint32_t address)
+ {
+-    if (address & 15)
+-    {
+-        throw std::runtime_error("Unaligned 128-bit read at address: 0x" + std::to_string(address));
+-    }
++    // EE LQ ignores the low 4 bits of the effective address (16-byte alignment
++    // is forced, not faulted). Sony's libc memcpy exploits this: it loads an
++    // unaligned source with LQ at src+0x00/0x10/0x20/0x30 and repairs the
++    // lanes with QFSRV. Throwing here corrupted every such copy by the
++    // misalignment (MOH:Vanguard stream-manager reload copied its BRGR blob
++    // 8 bytes late, underflowing the reload size to -1784).
++    address &= ~0xFu;
+ 
+     const bool scratch = isScratchpad(address);
+     uint32_t physAddr = translateAddress(address);
+@@ -960,10 +977,13 @@
+         {
+             // CSR: bits 0..1 of the low dword are write-one-to-clear status bits.
+             // Done as a single atomic RMW -- see writeCsrHalf's comment.
++            if (off == 0u && (value & 0x3u))
++                Ps2Mtvu::wait();
+             writeCsrHalf(gs_regs.csr, off, value);
+         }
+         else if (uint64_t *reg = gsRegPtr(gs_regs, address))
+         {
++            Ps2Mtvu::wait(); // troca de quadro: o desenho enfileirado tem de ter terminado
+             uint64_t mask = 0xFFFFFFFFULL << (off * 8);
+             uint64_t newVal = (*reg & ~mask) | ((uint64_t)value << (off * 8));
+             *reg = newVal;
+@@ -1019,10 +1039,13 @@
+         {
+             // CSR: bits 0..1 are write-one-to-clear status bits. Done as a single
+             // atomic RMW -- see writeCsrFull's comment.
++            if (value & 0x3u)
++                Ps2Mtvu::wait();
+             writeCsrFull(gs_regs.csr, value);
+         }
+         else if (uint64_t *reg = gsRegPtr(gs_regs, address))
+         {
++            Ps2Mtvu::wait(); // troca de quadro: o desenho enfileirado tem de ter terminado
+             *reg = value;
+         }
+         return;
+@@ -1063,10 +1086,9 @@
+ 
+ void PS2Memory::write128(uint32_t address, __m128i value)
+ {
+-    if (address & 15)
+-    {
+-        throw std::runtime_error("Unaligned 128-bit write at address: 0x" + std::to_string(address));
+-    }
++    // EE SQ ignores the low 4 bits of the effective address — same semantics
++    // as read128 above (16-byte alignment is forced, not faulted).
++    address &= ~0xFu;
+ 
+     const bool scratch = isScratchpad(address);
+     uint32_t physAddr = translateAddress(address);
+@@ -1169,10 +1191,13 @@
+         const uint32_t regOff = (address - PS2_GS_PRIV_REG_BASE) & ~0x7u;
+         if (regOff == kGsCsrRegOffset)
+         {
++            if (off == 0u && (value & 0x3u))
++                Ps2Mtvu::wait();
+             writeCsrHalf(gs_regs.csr, off, value);
+         }
+         else if (uint64_t *reg = gsRegPtr(gs_regs, address))
+         {
++            Ps2Mtvu::wait(); // troca de quadro: o desenho enfileirado tem de ter terminado
+             const uint64_t mask = 0xFFFFFFFFull << (off * 8u);
+             *reg = (*reg & ~mask) | (static_cast<uint64_t>(value) << (off * 8u));
+         }
+@@ -1228,17 +1253,31 @@
+         case 0x10003C10u:     // VIF1_FBRST
+             if (value & 0x1u) // RST
+             {
++                Ps2Mtvu::wait();
+                 const bool wasPath3Masked = m_path3Masked;
                  std::memset(&vif1_regs, 0, sizeof(vif1_regs));
                  m_vif1PendingPath2ImageQwc = 0u;
                  m_vif1PendingPath2DirectHl = false;
@@ -708,9 +2093,10 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
 +                m_vif1Stalled.clear();
 +                m_vif1Carry.clear();
                  m_path3Masked = false;
++                m_path3MaskedStat = false;
                  if (wasPath3Masked)
                      flushMaskedPath3Packets();
-@@ -1239,6 +1242,15 @@
+             }
              if (value & 0x8u) // STC
              {
                  vif1_regs.stat &= ~((1u << 8) | (1u << 9) | (1u << 10) | (1u << 11) | (1u << 12) | (1u << 13));
@@ -726,21 +2112,45 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
              }
              break;
          case 0x10003C30u:
-@@ -1309,6 +1321,13 @@
+@@ -1312,6 +1351,13 @@
+                 return true;
+             }
  
-             if (tryProcessScratchpadDma(channelBase, value))
-             {
-+                return true;
-+            }
-+
 +            // Canal que consome o MFIFO: segue o anel, nao a cadeia comum.
 +            if (channelBase == mfifoDrainChannel() && ((value >> 2u) & 0x3u) == 1u)
 +            {
 +                drainMfifo();
-                 return true;
-             }
++                return true;
++            }
++
+             if ((channelBase == 0x1000A000u || channelBase == 0x10009000u || channelBase == 0x10008000u) && (m_gsVRAM || channelBase == 0x10008000u))
+             {
+                 auto enqueueTransfer = [&](uint32_t srcAddr, uint32_t qwCount)
+@@ -1345,7 +1391,9 @@
+                     uint32_t asr1 = m_ioRegisters[channelBase + 0x50];
+                     uint32_t asp = (chcr >> 4) & 0x3u;
+                     const bool tieEnabled = (chcr & (1u << 7)) != 0u;
+-                    const int kMaxChainTags = 4096;
++                    // Only bounds runaway (circular) chains: a frame's display
++                    // list can hold several thousand tags.
++                    const int kMaxChainTags = 1 << 20;
+                     std::vector<uint8_t> chainBuf;
  
-@@ -1615,6 +1634,25 @@
+                     auto appendData = [&](uint32_t srcAddr, uint32_t qwCount)
+@@ -1522,9 +1570,9 @@
+                             break;
+                     }
+ 
+-                    m_ioRegisters[channelBase + 0x30] = tagAddr;
+-                    m_ioRegisters[channelBase + 0x40] = asr0;
+-                    m_ioRegisters[channelBase + 0x50] = asr1;
++                    m_ioRegisters[channelBase + 0x30] = dmaRegisterAddress(tagAddr);
++                    m_ioRegisters[channelBase + 0x40] = dmaRegisterAddress(asr0);
++                    m_ioRegisters[channelBase + 0x50] = dmaRegisterAddress(asr1);
+                     chcr = (chcr & ~(0x3u << 4)) | ((asp & 0x3u) << 4);
+                     chcr = (chcr & 0x0000FFFFu) | (lastTagUpper << 16);
+                     m_ioRegisters[channelBase + 0x00] = chcr;
+@@ -1615,6 +1663,25 @@
          return false;
  
      const bool fromScratchpad = channelBase == kSprFromChannel;
@@ -766,7 +2176,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
      uint32_t scratchOffset = originalSadr;
      uint32_t bytesLeft = byteCount;
      uint32_t copied = 0u;
-@@ -1642,6 +1680,118 @@
+@@ -1642,6 +1709,118 @@
      m_ioRegisters[channelBase + 0x80u] = (originalSadr + byteCount) & 0x3FF0u;
      completeDmacChannel(channelBase, fromScratchpad ? 8u : 9u);
      return true;
@@ -885,10 +2295,56 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
  }
  
  void PS2Memory::completeDmacChannel(uint32_t channelBase, uint32_t cause)
-@@ -2320,6 +2470,27 @@
-         return 0u;
-     }
+@@ -1862,7 +2041,8 @@
+     m_pendingVif1Transfers.clear();
  
+     if (m_gifArbiter)
+-        m_gifArbiter->drain();
++        Ps2Mtvu::run([arbiter = m_gifArbiter]
++                     { arbiter->drain(); });
+ 
+     static constexpr uint32_t GIF_CHANNEL = 0x1000A000;
+     static constexpr uint32_t VIF0_CHANNEL = 0x10008000;
+@@ -1947,9 +2127,16 @@
+ 
+ void PS2Memory::submitGifPacket(GifPathId pathId, const uint8_t *data, uint32_t sizeBytes, bool drainImmediately, bool path2DirectHl)
+ {
+-    Ps2Profile::Timer<decltype(Ps2Profile::gifNs)> gifTimer(Ps2Profile::gifNs);
+     if (!data || sizeBytes < 16)
+         return;
++    if (Ps2Mtvu::deferring())
++    {
++        Ps2Mtvu::post([this, pathId, drainImmediately, path2DirectHl, packet = std::vector<uint8_t>(data, data + sizeBytes)]
++                      { submitGifPacket(pathId, packet.data(), static_cast<uint32_t>(packet.size()), drainImmediately, path2DirectHl); },
++                      sizeBytes);
++        return;
++    }
++    Ps2Profile::Timer<decltype(Ps2Profile::gifNs)> gifTimer(Ps2Profile::gifNs);
+ 
+     if (pathId == GifPathId::Path3)
+     {
+@@ -2006,6 +2193,7 @@
+ 
+ bool PS2Memory::tryProcessNativeGifImageUploadChain(GS &gs, uint32_t tadr, uint32_t chcr)
+ {
++    Ps2Mtvu::wait(); // escreve no GS por fora da fila
+     static constexpr uint32_t GIF_CHANNEL = 0x1000A000u;
+     static constexpr uint32_t D_STAT = 0x1000E010u;
+     static constexpr uint32_t D_CTRL = 0x1000E000u;
+@@ -2198,6 +2386,7 @@
+ 
+ bool PS2Memory::tryProcessNativeGifPackedChain(GS &gs, uint32_t tadr, uint32_t chcr)
+ {
++    Ps2Mtvu::wait(); // escreve no GS por fora da fila
+     static constexpr uint32_t GIF_CHANNEL = 0x1000A000u;
+     static constexpr uint32_t D_STAT = 0x1000E010u;
+     static constexpr uint32_t D_CTRL = 0x1000E000u;
+@@ -2318,6 +2507,27 @@
+             return static_cast<uint32_t>((*reg >> (off * 8u)) & 0xFFFFFFFFull);
+         }
+         return 0u;
++    }
++
 +    // VIF1: sem isto o jogo le 0 em STAT/CODE e nunca ve a parada por interrupcao (VIS).
 +    switch (address)
 +    {
@@ -908,12 +2364,19 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
 +    case 0x10003CD0u: return vif1_regs.itop;
 +    case 0x10003CE0u: return vif1_regs.top;
 +    default: break;
-+    }
-+
+     }
+ 
      if (address >= 0x10002000 && address <= 0x10002030)
-     {
-         uint32_t val = 0;
-@@ -2362,7 +2533,8 @@
+@@ -2352,7 +2562,7 @@
+         // effective PATH3 mask controlled by the VIF1 MSKPATH3 command.
+         stat = (stat & ~0xFu) |
+                (mode & 0x1u) |
+-               (m_path3Masked ? 0x2u : 0u) |
++               (m_path3MaskedStat ? 0x2u : 0u) |
+                (mode & 0x4u) |
+                (ctrl & 0x8u);
+         return stat;
+@@ -2362,7 +2572,8 @@
      {
          if (address >= 0x10008000 && address < 0x1000F000)
          {
@@ -923,16 +2386,154 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
              {
                  uint32_t channelStatus = m_ioRegisters[address] & ~0x100u;
                  m_ioRegisters[address] = channelStatus;
+diff --git a/ps2xRuntime/src/lib/ps2_mtvu.cpp b/ps2xRuntime/src/lib/ps2_mtvu.cpp
+new file mode 100644
+--- /dev/null
++++ b/ps2xRuntime/src/lib/ps2_mtvu.cpp
+@@ -0,0 +1,132 @@
++#include "runtime/ps2_mtvu.h"
++#include "runtime/ps2_profile.h"
++
++#include <atomic>
++#include <condition_variable>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <deque>
++#include <exception>
++#include <mutex>
++#include <thread>
++#include <utility>
++#include <xmmintrin.h>
++
++namespace
++{
++    struct Job
++    {
++        std::function<void()> work;
++        size_t bytes = 0;
++    };
++
++    struct Worker
++    {
++        std::mutex mutex;
++        std::condition_variable work;
++        std::condition_variable done;
++        std::deque<Job> queue;
++        std::atomic<size_t> pending{0}; // trabalhos na fila ou em execucao
++        size_t pendingBytes = 0;
++        bool started = false;
++    };
++
++    // Nunca destruido: a thread pode estar parada nele quando o processo termina.
++    Worker &worker()
++    {
++        static Worker *instance = new Worker();
++        return *instance;
++    }
++
++    thread_local bool t_isWorker = false;
++    constexpr size_t kMaxPendingBytes = 32u * 1024u * 1024u;
++    constexpr size_t kMaxPendingJobs = 1u << 16;
++
++    void workerLoop(unsigned csr)
++    {
++        t_isWorker = true;
++        _mm_setcsr(csr); // mesmo modo de ponto flutuante da thread que enviava os graficos
++        Worker &w = worker();
++        std::deque<Job> batch;
++        for (;;)
++        {
++            {
++                std::unique_lock<std::mutex> lock(w.mutex);
++                w.work.wait(lock, [&] { return !w.queue.empty(); });
++                batch.swap(w.queue);
++            }
++            size_t bytes = 0;
++            for (Job &job : batch)
++            {
++                try
++                {
++                    job.work();
++                }
++                catch (const std::exception &error)
++                {
++                    std::fprintf(stderr, "[mtvu] %s\n", error.what());
++                }
++                bytes += job.bytes;
++            }
++            const size_t count = batch.size();
++            batch.clear();
++            {
++                std::lock_guard<std::mutex> lock(w.mutex);
++                w.pendingBytes -= bytes;
++                w.pending.fetch_sub(count, std::memory_order_release);
++            }
++            w.done.notify_all();
++        }
++    }
++}
++
++namespace Ps2Mtvu
++{
++    bool deferring()
++    {
++        static const bool enabled = []
++        {
++            const char *value = std::getenv("PS2X_MTVU");
++            return !(value && std::strcmp(value, "0") == 0);
++        }();
++        return enabled && !t_isWorker;
++    }
++
++    void post(std::function<void()> job, size_t bytes)
++    {
++        Worker &w = worker();
++        {
++            std::unique_lock<std::mutex> lock(w.mutex);
++            if (!w.started)
++            {
++                w.started = true;
++                std::thread(workerLoop, _mm_getcsr()).detach();
++            }
++            w.done.wait(lock, [&]
++                        { return w.pendingBytes < kMaxPendingBytes && w.pending.load() < kMaxPendingJobs; });
++            w.queue.push_back({std::move(job), bytes});
++            w.pendingBytes += bytes;
++            w.pending.fetch_add(1, std::memory_order_relaxed);
++        }
++        w.work.notify_one();
++    }
++
++    void run(std::function<void()> job)
++    {
++        if (deferring())
++            post(std::move(job), 0);
++        else
++            job();
++    }
++
++    void wait()
++    {
++        Worker &w = worker();
++        if (t_isWorker || w.pending.load(std::memory_order_acquire) == 0)
++            return;
++        Ps2Profile::Timer<decltype(Ps2Profile::mtvuWaitNs)> timer(Ps2Profile::mtvuWaitNs);
++        std::unique_lock<std::mutex> lock(w.mutex);
++        w.done.wait(lock, [&] { return w.pending.load(std::memory_order_acquire) == 0; });
++    }
++}
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
-@@ -1,4 +1,5 @@
+@@ -1,4 +1,6 @@
++#include "runtime/ps2_mtvu.h"
  #include "ps2_runtime.h"
 +#include "runtime/ps2_profile.h"
  #include "ps2_log.h"
  #include "ps2_stubs.h"
  #include "ps2_syscalls.h"
-@@ -10,11 +11,13 @@
+@@ -10,11 +12,13 @@
  #include "Kernel/Stubs/Audio.h"
  #include "Kernel/Stubs/GS.h"
  #include "Kernel/Stubs/MPEG.h"
@@ -946,7 +2547,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runti
  #include <stdexcept>
  #include <fstream>
  #include <algorithm>
-@@ -607,7 +610,15 @@
+@@ -607,7 +611,26 @@
  
  void PS2Runtime::advanceIopEeCycles(uint64_t eeCycles) noexcept
  {
@@ -957,13 +2558,105 @@ diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runti
 +    pending += eeCycles;
 +    if (pending < 4096u)
 +        return;
-+    Ps2Profile::Timer<decltype(Ps2Profile::iopNs)> timer(Ps2Profile::iopNs);
-+    m_iopSubsystem->runEeCycles(pending);
 +    pending = 0;
++    // Port: o IOP segue o relogio do computador, e nao as instrucoes do EE; senao o som e o andamento da
++    // musica acompanham a velocidade do jogo e o SPU2 nao enche o buffer. Uma pausa longa nao e recuperada.
++    using Clock = std::chrono::steady_clock;
++    static Clock::time_point last = Clock::now();
++    const Clock::time_point now = Clock::now();
++    const auto elapsed = std::min<Clock::duration>(now - last, std::chrono::milliseconds(100));
++    if (elapsed < std::chrono::microseconds(100))
++        return;
++    last = now;
++    const uint64_t cycles = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count()) *
++                            EeScheduler::kEeClockHz / 1000000u;
++    Ps2Profile::Timer<decltype(Ps2Profile::iopNs)> timer(Ps2Profile::iopNs);
++    m_iopSubsystem->runEeCycles(cycles);
  }
  
  void PS2Runtime::resetIop()
-@@ -1353,6 +1364,10 @@
+@@ -668,42 +691,44 @@
+     m_gifArbiter.setProcessPacketFn([this](const uint8_t *data, uint32_t size)
+                                     { m_gs.processGIFPacket(data, size); });
+     m_memory.setGifArbiter(&m_gifArbiter);
+-    m_memory.setVu1MscalCallback([this](uint32_t startPC, uint32_t top, uint32_t itop)
+-                                 {
+-                                     R5900Context *cpuContext = m_eeScheduler ? m_eeScheduler->currentContext() : nullptr;
+-                                     if (!cpuContext)
+-                                     {
+-                                         cpuContext = &m_cpuContext;
+-                                     }
+-                                     m_vu1.state().dBitEnabled =
+-                                         (cpuContext->vu0_fbrst & (1u << 10)) != 0u;
+-                                     m_vu1.state().tBitEnabled =
+-                                         (cpuContext->vu0_fbrst & (1u << 11)) != 0u;
+-                                     m_vu1.execute(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE,
+-                                                   m_memory.getVU1Data(), PS2_VU1_DATA_SIZE,
+-                                                   m_gs, &m_memory, startPC, top, itop, 65536);
+-                                     cpuContext->vu0_vpu_stat =
+-                                         (cpuContext->vu0_vpu_stat & ~0x0600u) |
+-                                         (m_vu1.state().stoppedByD ? 0x0200u : 0u) |
+-                                         (m_vu1.state().stoppedByT ? 0x0400u : 0u); });
+-    m_memory.setVu1MscntCallback([this](uint32_t top, uint32_t itop)
+-                                 {
+-                                     R5900Context *cpuContext = m_eeScheduler ? m_eeScheduler->currentContext() : nullptr;
+-                                     if (!cpuContext)
+-                                     {
+-                                         cpuContext = &m_cpuContext;
+-                                     }
+-                                     m_vu1.state().dBitEnabled =
+-                                         (cpuContext->vu0_fbrst & (1u << 10)) != 0u;
+-                                     m_vu1.state().tBitEnabled =
+-                                         (cpuContext->vu0_fbrst & (1u << 11)) != 0u;
+-                                     m_vu1.resume(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE,
+-                                                  m_memory.getVU1Data(), PS2_VU1_DATA_SIZE,
+-                                                  m_gs, &m_memory, top, itop, 65536);
+-                                     cpuContext->vu0_vpu_stat =
+-                                         (cpuContext->vu0_vpu_stat & ~0x0600u) |
+-                                         (m_vu1.state().stoppedByD ? 0x0200u : 0u) |
+-                                         (m_vu1.state().stoppedByT ? 0x0400u : 0u); });
++    // Os microprogramas rodam na thread da VU1. Os bits D/T vem do EE e devolvem estado a ele: com
++    // algum ligado, espera a fila e roda aqui.
++    const auto runVu1 = [this](bool resume, uint32_t startPC, uint32_t top, uint32_t itop)
++    {
++        R5900Context *cpuContext = m_eeScheduler ? m_eeScheduler->currentContext() : nullptr;
++        if (!cpuContext)
++        {
++            cpuContext = &m_cpuContext;
++        }
++        const bool dBit = (cpuContext->vu0_fbrst & (1u << 10)) != 0u;
++        const bool tBit = (cpuContext->vu0_fbrst & (1u << 11)) != 0u;
++        const auto execute = [this, resume, startPC, top, itop, dBit, tBit]
++        {
++            m_vu1.state().dBitEnabled = dBit;
++            m_vu1.state().tBitEnabled = tBit;
++            if (resume)
++                m_vu1.resume(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE, m_memory.getVU1Data(), PS2_VU1_DATA_SIZE,
++                             m_gs, &m_memory, top, itop, 65536);
++            else
++                m_vu1.execute(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE, m_memory.getVU1Data(), PS2_VU1_DATA_SIZE,
++                              m_gs, &m_memory, startPC, top, itop, 65536);
++        };
++        if (!dBit && !tBit)
++        {
++            cpuContext->vu0_vpu_stat &= ~0x0600u;
++            Ps2Mtvu::run(execute);
++            return;
++        }
++        Ps2Mtvu::wait();
++        execute();
++        cpuContext->vu0_vpu_stat = (cpuContext->vu0_vpu_stat & ~0x0600u) |
++                                   (m_vu1.state().stoppedByD ? 0x0200u : 0u) |
++                                   (m_vu1.state().stoppedByT ? 0x0400u : 0u);
++    };
++    m_memory.setVu1MscalCallback([runVu1](uint32_t startPC, uint32_t top, uint32_t itop)
++                                 { runVu1(false, startPC, top, itop); });
++    m_memory.setVu1MscntCallback([runVu1](uint32_t top, uint32_t itop)
++                                 { runVu1(true, 0u, top, itop); });
+     resetIop();
+     m_vu0.reset();
+     m_vu1.reset();
+@@ -1353,6 +1378,10 @@
      ctx->pc = targetPc;
      const bool isCall = (kind == GuestBranchKind::DirectCall || kind == GuestBranchKind::IndirectCall);
  
@@ -974,7 +2667,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runti
      // Every inter-function transfer is also a deterministic EE safe point.
      // Backward edges inside generated functions use eeCheckpointDue(), while
      // this charge bounds straight-line call chains that have no local loop.
-@@ -1372,7 +1387,12 @@
+@@ -1372,7 +1401,12 @@
          return false;
      }
  
@@ -988,7 +2681,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runti
      {
          reportMissingFunction(rdram, ctx, targetPc, sourcePc, kind, debugName);
  
-@@ -1394,8 +1414,9 @@
+@@ -1394,8 +1428,9 @@
          return false;
      }
  
@@ -999,7 +2692,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runti
      targetFn(rdram, ctx, this);
  
      if (isStopRequested() || ctx->pc == 0u)
-@@ -1403,7 +1424,9 @@
+@@ -1403,7 +1438,9 @@
          return false;
      }
  
@@ -1010,7 +2703,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runti
      {
          ctx->pc = fallthroughPc;
      }
-@@ -1487,7 +1510,10 @@
+@@ -1487,7 +1524,10 @@
  {
      for (uint32_t cause : m_memory.consumeCompletedDmacCauses())
      {
@@ -1022,7 +2715,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runti
      }
  }
  
-@@ -1975,6 +2001,13 @@
+@@ -1975,6 +2015,13 @@
      return m_guestHeapConfigured ? m_guestHeapLimit : m_guestHeapSuggestedBase;
  }
  
@@ -1036,7 +2729,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runti
  uint32_t PS2Runtime::reserveAsyncCallbackStack(uint32_t size, uint32_t alignment)
  {
      if (size == 0u)
-@@ -2422,7 +2455,43 @@
+@@ -2422,7 +2469,43 @@
          });
          uint32_t presentWidth = FB_WIDTH;
          uint32_t presentHeight = DEFAULT_DISPLAY_HEIGHT;
@@ -1081,7 +2774,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runti
  
          BeginDrawing();
          ClearBackground(BLACK);
-@@ -2430,21 +2499,91 @@
+@@ -2430,21 +2513,91 @@
          const float srcHeight = static_cast<float>(std::max<uint32_t>(1u, presentHeight));
          const float screenWidth = static_cast<float>(GetScreenWidth());
          const float screenHeight = static_cast<float>(GetScreenHeight());
@@ -1180,7 +2873,14 @@ diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runti
 diff --git a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
 --- a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
 +++ b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
-@@ -819,10 +819,25 @@
+@@ -1,5 +1,6 @@
+ // Based on Blackline Interactive implementation
+ #include "runtime/ps2_memory.h"
++#include "runtime/ps2_mtvu.h"
+ #include "runtime/ps2_profile.h"
+ #include <algorithm>
+ #include <array>
+@@ -819,10 +820,25 @@
      if (sizeBytes == 0u)
          return;
  
@@ -1206,7 +2906,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp b/ps2xRuntime/src/lib/
          if (m_vif1PendingPath2ImageQwc != 0u)
          {
              const uint32_t availableQw = (sizeBytes - pos) / 16u;
-@@ -858,13 +873,43 @@
+@@ -858,13 +874,43 @@
          uint8_t opcode = (cmd >> 24) & 0x7F;
          uint16_t imm = cmd & 0xFFFF;
          uint8_t num = (cmd >> 16) & 0xFF;
@@ -1251,6 +2951,127 @@ diff --git a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp b/ps2xRuntime/src/lib/
  
          if (opcode == VIF_NOP)
          {
+@@ -904,10 +950,14 @@
+         else if (opcode == VIF_MSKPATH3)
+         {
+             // VIF command docs: MSKPATH3 uses IMMEDIATE bit 15.
+-            const bool wasMasked = m_path3Masked;
+-            m_path3Masked = (imm & 0x8000u) != 0u;
+-            if (wasMasked && !m_path3Masked)
+-                flushMaskedPath3Packets();
++            const bool masked = (imm & 0x8000u) != 0u;
++            m_path3MaskedStat = masked; // o que o EE le em GIF_STAT
++            Ps2Mtvu::run([this, masked]
++                         {
++                             const bool wasMasked = m_path3Masked;
++                             m_path3Masked = masked;
++                             if (wasMasked && !m_path3Masked)
++                                 flushMaskedPath3Packets(); });
+             continue;
+         }
+         else if (opcode == VIF_MARK)
+@@ -994,8 +1044,21 @@
+             {
+                 const uint32_t available = sizeBytes - pos;
+                 const uint32_t copyBytes = (available < mpgBytes) ? available : mpgBytes;
+-                uploadMicroMemory(m_vu1Code, PS2_VU1_CODE_SIZE, destAddr, data + pos, copyBytes);
+-                markVU1CodeModified();
++                if (Ps2Mtvu::deferring())
++                {
++                    Ps2Mtvu::post([this, destAddr, code = std::vector<uint8_t>(data + pos, data + pos + copyBytes)]
++                                  {
++                                      uploadMicroMemory(m_vu1Code, PS2_VU1_CODE_SIZE, destAddr, code.data(),
++                                                        static_cast<uint32_t>(code.size()));
++                                      markVU1CodeModified();
++                                  },
++                                  copyBytes);
++                }
++                else
++                {
++                    uploadMicroMemory(m_vu1Code, PS2_VU1_CODE_SIZE, destAddr, data + pos, copyBytes);
++                    markVU1CodeModified();
++                }
+             }
+             pos += mpgBytes;
+             if (pos > sizeBytes)
+@@ -1094,35 +1157,48 @@
+             if (m_vu1Data && totalBytes > 0 && pos + totalBytes <= sizeBytes)
+             {
+                 const uint8_t *srcBase = data + pos;
+-                const uint32_t stmod = vif1_regs.mode & 3u;
+-                const bool offsetByRow = stmod == 1u && vn == 3 && vl != 3;
+-                if (cl >= wl && !maskEnable && (stmod == 0u || offsetByRow) &&
+-                    unpackSequential(m_vu1Data, srcBase, writeVectorCount, bytesPerVector, vuAddr,
+-                                     static_cast<uint32_t>(vl), static_cast<uint32_t>(vn), zeroExtend,
+-                                     PS2_VU1_DATA_SIZE, cl, wl, offsetByRow ? vif1_regs.row : nullptr))
+-                {
+-                    pos += totalBytes;
+-                    if (pos > sizeBytes)
+-                        break;
+-                    continue;
+-                }
+-                UnpackSpec spec;
+-                spec.vuData = m_vu1Data;
+-                spec.dataSize = PS2_VU1_DATA_SIZE;
+-                spec.srcBase = srcBase;
+-                spec.writeVectorCount = writeVectorCount;
+-                spec.sourceVectorCount = sourceVectorCount;
+-                spec.bytesPerVector = bytesPerVector;
+-                spec.vuAddr = vuAddr;
+-                spec.cl = cl;
+-                spec.wl = wl;
+-                spec.vl = vl;
+-                spec.vn = vn;
+-                spec.components = components;
+-                spec.maskEnable = maskEnable;
+-                spec.zeroExtend = zeroExtend;
+-                spec.regs = &vif1_regs;
+-                unpackGeneral(spec);
++                // Tudo o que o desempacotamento precisa, copiado: pode rodar depois, na thread da VU1.
++                auto unpack = [=, vuData = m_vu1Data](const uint8_t *source, VIFRegisters &regs)
++                {
++                    const uint32_t stmod = regs.mode & 3u;
++                    const bool offsetByRow = stmod == 1u && vn == 3 && vl != 3;
++                    if (cl >= wl && !maskEnable && (stmod == 0u || offsetByRow) &&
++                        unpackSequential(vuData, source, writeVectorCount, bytesPerVector, vuAddr,
++                                         static_cast<uint32_t>(vl), static_cast<uint32_t>(vn), zeroExtend,
++                                         PS2_VU1_DATA_SIZE, cl, wl, offsetByRow ? regs.row : nullptr))
++                        return;
++                    UnpackSpec spec;
++                    spec.vuData = vuData;
++                    spec.dataSize = PS2_VU1_DATA_SIZE;
++                    spec.srcBase = source;
++                    spec.writeVectorCount = writeVectorCount;
++                    spec.sourceVectorCount = sourceVectorCount;
++                    spec.bytesPerVector = bytesPerVector;
++                    spec.vuAddr = vuAddr;
++                    spec.cl = cl;
++                    spec.wl = wl;
++                    spec.vl = vl;
++                    spec.vn = vn;
++                    spec.components = components;
++                    spec.maskEnable = maskEnable;
++                    spec.zeroExtend = zeroExtend;
++                    spec.regs = &regs;
++                    unpackGeneral(spec);
++                };
++                // STMOD 2 acumula nos registradores de linha, que o EE pode ler: roda aqui, depois da fila.
++                if (Ps2Mtvu::deferring() && (vif1_regs.mode & 3u) != 2u)
++                {
++                    std::vector<uint8_t> source(srcBase, srcBase + totalBytes);
++                    source.resize(source.size() + 16u); // folga para a leitura do ultimo vetor
++                    Ps2Mtvu::post([unpack, source = std::move(source), regs = vif1_regs]() mutable
++                                  { unpack(source.data(), regs); },
++                                  totalBytes);
++                }
++                else
++                {
++                    Ps2Mtvu::wait();
++                    unpack(srcBase, vif1_regs);
++                }
+             }
+             pos += totalBytes;
+ 
 diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
@@ -1370,7 +3191,26 @@ diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Ke
  
      if (m_checkpointPending.load(std::memory_order_acquire) ||
          m_stopRequested.load(std::memory_order_acquire))
-@@ -1484,6 +1535,17 @@
+@@ -645,7 +696,8 @@
+     if (self->wakeupCount != 0u)
+     {
+         --self->wakeupCount;
+-        setReturnS32(&self->activeContext(), KE_OK);
++        // The EE kernel's SleepThread returns the caller's thread id.
++        setReturnS32(&self->activeContext(), self->id);
+         return;
+     }
+     blockCurrent(EeWaitState{EeWaitReason::Sleep, std::monostate{}});
+@@ -670,7 +722,7 @@
+     if ((target->status == EeThreadStatus::Waiting || target->status == EeThreadStatus::WaitingSuspended) &&
+         target->wait.reason == EeWaitReason::Sleep)
+     {
+-        makeReady(*target, KE_OK, interruptSafe);
++        makeReady(*target, target->id, interruptSafe);
+     }
+     else
+     {
+@@ -1484,6 +1536,17 @@
  
  void EeScheduler::publishSnapshot()
  {
@@ -1388,7 +3228,16 @@ diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Ke
      EeKernelSnapshot next{};
      next.sequence = ++m_snapshotSequence;
      next.eeCycle = m_eeCycle;
-@@ -1784,7 +1846,8 @@
+@@ -1643,6 +1706,8 @@
+     removeReady(item);
+     removeFromWaitObject(item);
+     item.status = EeThreadStatus::Dormant;
++    // The EE kernel drops a ChangeThreadPriority when the thread exits or is terminated.
++    item.currentPriority = item.initialPriority;
+     item.wait = {};
+     item.resumeCompletion = {};
+     item.suspendCount = 0;
+@@ -1784,7 +1849,8 @@
              const auto now = std::chrono::steady_clock::now();
              for (const ScheduledEvent &item : m_deadlines)
              {
@@ -1398,7 +3247,7 @@ diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Ke
                      (pacingDeadline == std::chrono::steady_clock::time_point{} ||
                       item.hostDeadline < pacingDeadline))
                  {
-@@ -1813,7 +1876,8 @@
+@@ -1813,7 +1879,8 @@
              const auto pacedNow = std::chrono::steady_clock::now();
              auto firstFuture = std::partition(m_deadlines.begin(), m_deadlines.end(),
                                                [this, pacedNow](const ScheduledEvent &item)
@@ -1408,7 +3257,7 @@ diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Ke
                                                         item.hostDeadline <= pacedNow; });
              due.insert(due.end(),
                         std::make_move_iterator(m_deadlines.begin()),
-@@ -1847,11 +1911,15 @@
+@@ -1847,11 +1914,15 @@
          {
              if (scheduled.event.type == EeEventType::VBlankStart)
              {
@@ -1427,7 +3276,7 @@ diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Ke
                                EeEvent{EeEventType::VBlankStart, 0, 0});
              }
              processEvent(scheduled.event);
-@@ -2068,21 +2136,16 @@
+@@ -2068,21 +2139,16 @@
  
  void EeScheduler::updateNextDeadline()
  {
@@ -1717,6 +3566,22 @@ diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/GS.cpp b/ps2xRuntime/src/lib/Kerne
      }
  
      void Ps2SwapDBuff(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/Helpers/Support.h b/ps2xRuntime/src/lib/Kernel/Stubs/Helpers/Support.h
+--- a/ps2xRuntime/src/lib/Kernel/Stubs/Helpers/Support.h
++++ b/ps2xRuntime/src/lib/Kernel/Stubs/Helpers/Support.h
+@@ -1,3 +1,4 @@
++#include "runtime/ps2_mtvu.h"
+ #include <algorithm>
+ #include <cctype>
+ #include <chrono>
+@@ -2032,6 +2033,7 @@
+     {
+         if (!runtime || !runtime->syncCoreSubsystems())
+             return;
++        Ps2Mtvu::wait();
+         auto &regs = runtime->memory().gs();
+         regs.pmode = env.pmode;
+         regs.smode2 = env.smode2;
 diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp b/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp
 --- a/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp
@@ -1744,6 +3609,102 @@ diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp b/ps2xRuntime/src/li
  
          scheduler.setupCurrentThread(initialStack, stackSize, getRegU32(ctx, 28));
          setReturnU32(ctx, sp);
+diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/Thread.cpp b/ps2xRuntime/src/lib/Kernel/Syscalls/Thread.cpp
+--- a/ps2xRuntime/src/lib/Kernel/Syscalls/Thread.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Syscalls/Thread.cpp
+@@ -133,8 +133,10 @@
+                               bool interruptSafe)
+         {
+             EeScheduler &ee = scheduler(rdram, ctx, runtime);
+-            const int result = ee.wakeupThread(static_cast<int>(getRegU32(ctx, 4)), interruptSafe);
+-            setReturnS32(ctx, result);
++            const int id = static_cast<int>(getRegU32(ctx, 4));
++            // The EE kernel returns the thread id on success.
++            const int result = ee.wakeupThread(id, interruptSafe);
++            setReturnS32(ctx, result == KE_OK ? id : result);
+             ee.transferIfRequested(interruptSafe);
+         }
+ 
+@@ -256,7 +258,8 @@
+         {
+             runtime->guestFree(ownedStack);
+         }
+-        setReturnS32(ctx, result);
++        // The EE kernel returns the thread id on success.
++        setReturnS32(ctx, result == KE_OK ? id : result);
+     }
+ 
+     void StartThread(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+@@ -291,7 +294,8 @@
+             target->ownsStack = true;
+         }
+         const int result = ee.startThread(id, arg, *ctx, false);
+-        setReturnS32(ctx, result);
++        // The EE kernel returns the thread id on success.
++        setReturnS32(ctx, result == KE_OK ? id : result);
+         ee.transferIfRequested(false);
+         if (std::getenv("PS2X_MOVIE_TRACE"))
+         {
+@@ -315,13 +319,15 @@
+     void TerminateThread(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+     {
+         EeScheduler &ee = scheduler(rdram, ctx, runtime);
++        const int id = static_cast<int>(getRegU32(ctx, 4));
+         uint32_t ownedStack = 0;
+-        const int result = ee.terminateThread(static_cast<int>(getRegU32(ctx, 4)), ownedStack, false);
++        const int result = ee.terminateThread(id, ownedStack, false);
+         if (ownedStack != 0u)
+         {
+             runtime->guestFree(ownedStack);
+         }
+-        setReturnS32(ctx, result);
++        // The EE kernel returns the thread id on success.
++        setReturnS32(ctx, result == KE_OK ? id : result);
+     }
+ 
+     void SuspendThread(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+@@ -359,14 +365,22 @@
+             setReturnS32(ctx, KE_UNKNOWN_THID);
+             return;
+         }
+-        auto *status = getEeGuestStruct<ee_thread_status_t>(rdram, getRegU32(ctx, 5));
++        // The EE kernel returns the thread's status bits, and still does so for a null struct.
++        const int rawStatus = rawThreadStatus(thread->status);
++        const uint32_t statusAddress = getRegU32(ctx, 5);
++        if (statusAddress == 0u)
++        {
++            setReturnS32(ctx, rawStatus);
++            return;
++        }
++        auto *status = getEeGuestStruct<ee_thread_status_t>(rdram, statusAddress);
+         if (!status)
+         {
+             setReturnS32(ctx, KE_ERROR);
+             return;
+         }
+         *status = {};
+-        status->status = rawThreadStatus(thread->status);
++        status->status = rawStatus;
+         status->func = thread->entry;
+         status->stack = thread->stack;
+         status->stack_size = static_cast<int>(thread->stackSize);
+@@ -378,7 +392,7 @@
+         status->waitType = rawWaitType(thread->wait.reason);
+         status->waitId = waitId(*thread);
+         status->wakeupCount = thread->wakeupCount;
+-        setReturnS32(ctx, KE_OK);
++        setReturnS32(ctx, rawStatus);
+     }
+ 
+     void iReferThreadStatus(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+@@ -390,7 +404,6 @@
+     {
+         EeScheduler &ee = scheduler(rdram, ctx, runtime);
+         ee.sleepCurrent();
+-        setReturnS32(ctx, KE_OK);
+     }
+ 
+     void WakeupThread(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 --- a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 +++ b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
@@ -1901,7 +3862,12 @@ diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/
 diff --git a/ps2xRuntime/src/lib/gs/gs_frontend.cpp b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
 --- a/ps2xRuntime/src/lib/gs/gs_frontend.cpp
 +++ b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
-@@ -682,7 +682,7 @@
+@@ -1,3 +1,4 @@
++#include "runtime/ps2_mtvu.h"
+ #include "runtime/gs/gs_upload_hook.h"
+ #include "runtime/gs/gs_frontend.h"
+ #include "../../../../../../src/host/hang_diagnostics.h"
+@@ -682,7 +683,7 @@
      GSVertex &vtx = m_vtxQueue[m_vtxCount % kMaxVerts];
      vtx.x = static_cast<float>(x) / 16.0f;
      vtx.y = static_cast<float>(y) / 16.0f;
@@ -1910,7 +3876,7 @@ diff --git a/ps2xRuntime/src/lib/gs/gs_frontend.cpp b/ps2xRuntime/src/lib/gs/gs_
      vtx.r = m_curR;
      vtx.g = m_curG;
      vtx.b = m_curB;
-@@ -705,7 +705,7 @@
+@@ -705,7 +706,7 @@
      GSVertex &vtx = m_vtxQueue[m_vtxCount % kMaxVerts];
      vtx.x = static_cast<float>(x) / 16.0f;
      vtx.y = static_cast<float>(y) / 16.0f;
@@ -1919,7 +3885,7 @@ diff --git a/ps2xRuntime/src/lib/gs/gs_frontend.cpp b/ps2xRuntime/src/lib/gs/gs_
      vtx.r = m_curR;
      vtx.g = m_curG;
      vtx.b = m_curB;
-@@ -1055,7 +1055,7 @@
+@@ -1055,7 +1056,7 @@
          GSVertex &vtx = m_vtxQueue[m_vtxCount % kMaxVerts];
          vtx.x = static_cast<float>(lo & 0xFFFF) / 16.0f;
          vtx.y = static_cast<float>((lo >> 32) & 0xFFFF) / 16.0f;
@@ -1928,7 +3894,15 @@ diff --git a/ps2xRuntime/src/lib/gs/gs_frontend.cpp b/ps2xRuntime/src/lib/gs/gs_
          vtx.r = m_curR;
          vtx.g = m_curG;
          vtx.b = m_curB;
-@@ -1407,7 +1407,6 @@
+@@ -1085,6 +1086,7 @@
+ 
+ void GS::writeRegister(uint8_t regAddr, uint64_t value)
+ {
++    Ps2Mtvu::wait(); // antes do lock: a thread da VU1 precisa dele
+     std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
+     writeRegisterUnlocked(regAddr, value);
+ }
+@@ -1407,7 +1409,6 @@
      case GS_REG_TRXDIR:
      {
          m_trxdir = static_cast<uint32_t>(value & 0x3);
@@ -1936,6 +3910,22 @@ diff --git a/ps2xRuntime/src/lib/gs/gs_frontend.cpp b/ps2xRuntime/src/lib/gs/gs_
          if (m_backend)
          {
              GSTransferCommand command{};
+@@ -1667,6 +1668,7 @@
+ 
+ bool GS::clearFramebufferContext(uint32_t contextIndex, uint32_t rgba)
+ {
++    Ps2Mtvu::wait(); // antes do lock: a thread da VU1 precisa dele
+     std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
+     return m_backend && m_backend->ClearFramebuffer(m_ctx[(contextIndex != 0u) ? 1 : 0], rgba);
+ }
+@@ -1679,6 +1681,7 @@
+ 
+ uint32_t GS::consumeLocalToHostBytes(uint8_t *dst, uint32_t maxBytes)
+ {
++    Ps2Mtvu::wait(); // antes do lock: a thread da VU1 precisa dele
+     std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
+     return m_backend ? m_backend->ConsumeLocalToHostBytes(dst, maxBytes) : 0u;
+ }
 diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
 --- a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
 +++ b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
@@ -2027,7 +4017,30 @@ diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp b/ps2xRuntime/src/lib/vu/ps
 diff --git a/ps2xTest/src/code_generator_tests.cpp b/ps2xTest/src/code_generator_tests.cpp
 --- a/ps2xTest/src/code_generator_tests.cpp
 +++ b/ps2xTest/src/code_generator_tests.cpp
-@@ -1482,8 +1482,8 @@
+@@ -1339,6 +1339,22 @@
+             t.IsTrue(out.find("ctx->vu0_vf[27]") == std::string::npos, "S1 must not use rs(format) as register index");
+         });
+ 
++        tc.Run("VCALLMSR reads CMSAR0, not vi[27]", [](TestCase &t) {
++            Instruction inst{};
++            inst.opcode = OPCODE_COP2;
++            inst.rs = COP2_CO;
++            inst.rd = VU0_CR_CMSAR0; // "vcallmsr $vi27" encodes control register 27 in the is field
++            inst.function = VU0_S1_VCALLMSR;
++
++            CodeGenerator gen({}, {});
++            std::string out = gen.translateInstruction(inst);
++            printGeneratedCode("VCALLMSR reads CMSAR0, not vi[27]", out);
++
++            t.IsTrue(out.find("ctx->vu0_cmsar0") != std::string::npos, "VCALLMSR should read CMSAR0 where CTC2 stores it");
++            t.IsTrue(out.find("ctx->vi[") == std::string::npos, "VCALLMSR must not index the 16-entry vi array");
++            t.IsTrue(out.find("vu0StartMicroProgram") != std::string::npos, "VCALLMSR should start the microprogram");
++        });
++
+         tc.Run("VU0 S1 q/i forms keep mask and use sa as destination", [](TestCase &t) {
+             Instruction inst{};
+             inst.opcode = OPCODE_COP2;
+@@ -1482,8 +1498,8 @@
              CodeGenerator gen({}, {});
              std::string out = gen.translateInstruction(inst);
  
@@ -2038,3 +4051,36 @@ diff --git a/ps2xTest/src/code_generator_tests.cpp b/ps2xTest/src/code_generator
              t.IsTrue(out.find("runtime->writeVu0Data") != std::string::npos, "S2 VSQI must write VU0 data memory");
              t.IsTrue(out.find("WRITE128(addr)") == std::string::npos, "S2 VSQI must not write EE RDRAM");
          });
+diff --git a/ps2xTest/src/ps2_runtime_kernel_tests.cpp b/ps2xTest/src/ps2_runtime_kernel_tests.cpp
+--- a/ps2xTest/src/ps2_runtime_kernel_tests.cpp
++++ b/ps2xTest/src/ps2_runtime_kernel_tests.cpp
+@@ -666,6 +666,29 @@
+                       "all EE guest functions must execute on the single scheduler host thread");
+             t.IsFalse(gGuestExecutingFlagMissing.load(std::memory_order_acquire),
+                       "the scheduler must publish guest execution only around the active guest call");
++        });
++
++        tc.Run("terminating a thread restores its initial priority", [](TestCase &t)
++        {
++            // Real hardware (ps2autotests tests/kernel/ee/thread/terminate.expected and exit.expected):
++            // a thread whose priority was changed is back at its initial priority once dormant.
++            TestEnv env;
++            EeScheduler &ee = env.runtime.eeScheduler();
++            ee.reset(env.rdram.data(), env.ctx);
++            ee.bindMainContextForSyscall(env.ctx, env.rdram.data());
++
++            const int id = ee.createThread(EeThreadCreateParams{0u, K_SCHED_HIGH, 0x24000u, 0x800u,
++                                                                 0u, 50, 0u});
++            t.Equals(ee.startThread(id, 0u, env.ctx, false), KE_OK, "StartThread should make the thread ready");
++            int oldPriority = 0;
++            t.Equals(ee.changePriority(id, 60, false, oldPriority), KE_OK, "ChangeThreadPriority should succeed");
++            t.Equals(ee.thread(id)->currentPriority, 60, "the ready thread should run at the new priority");
++
++            uint32_t ownedStack = 0u;
++            t.Equals(ee.terminateThread(id, ownedStack, false), KE_OK, "TerminateThread should make the thread dormant");
++            t.Equals(ee.thread(id)->currentPriority, 50,
++                     "a dormant thread should be back at its initial priority");
++            t.Equals(ee.thread(id)->initialPriority, 50, "the initial priority must not change");
+         });
+ 
+         tc.Run("thread lifecycle, nested suspend, WAIT-SUSPEND, and wakeup count are centralized", [](TestCase &t)

@@ -1,3 +1,4 @@
+#include "runtime/ps2_mtvu.h"
 #include "ps2_runtime.h"
 #include "runtime/ps2_profile.h"
 #include "ps2_log.h"
@@ -616,9 +617,20 @@ void PS2Runtime::advanceIopEeCycles(uint64_t eeCycles) noexcept
     pending += eeCycles;
     if (pending < 4096u)
         return;
-    Ps2Profile::Timer<decltype(Ps2Profile::iopNs)> timer(Ps2Profile::iopNs);
-    m_iopSubsystem->runEeCycles(pending);
     pending = 0;
+    // Port: o IOP segue o relogio do computador, e nao as instrucoes do EE; senao o som e o andamento da
+    // musica acompanham a velocidade do jogo e o SPU2 nao enche o buffer. Uma pausa longa nao e recuperada.
+    using Clock = std::chrono::steady_clock;
+    static Clock::time_point last = Clock::now();
+    const Clock::time_point now = Clock::now();
+    const auto elapsed = std::min<Clock::duration>(now - last, std::chrono::milliseconds(100));
+    if (elapsed < std::chrono::microseconds(100))
+        return;
+    last = now;
+    const uint64_t cycles = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count()) *
+                            EeScheduler::kEeClockHz / 1000000u;
+    Ps2Profile::Timer<decltype(Ps2Profile::iopNs)> timer(Ps2Profile::iopNs);
+    m_iopSubsystem->runEeCycles(cycles);
 }
 
 void PS2Runtime::resetIop()
@@ -679,42 +691,44 @@ bool PS2Runtime::syncCoreSubsystems()
     m_gifArbiter.setProcessPacketFn([this](const uint8_t *data, uint32_t size)
                                     { m_gs.processGIFPacket(data, size); });
     m_memory.setGifArbiter(&m_gifArbiter);
-    m_memory.setVu1MscalCallback([this](uint32_t startPC, uint32_t top, uint32_t itop)
-                                 {
-                                     R5900Context *cpuContext = m_eeScheduler ? m_eeScheduler->currentContext() : nullptr;
-                                     if (!cpuContext)
-                                     {
-                                         cpuContext = &m_cpuContext;
-                                     }
-                                     m_vu1.state().dBitEnabled =
-                                         (cpuContext->vu0_fbrst & (1u << 10)) != 0u;
-                                     m_vu1.state().tBitEnabled =
-                                         (cpuContext->vu0_fbrst & (1u << 11)) != 0u;
-                                     m_vu1.execute(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE,
-                                                   m_memory.getVU1Data(), PS2_VU1_DATA_SIZE,
-                                                   m_gs, &m_memory, startPC, top, itop, 65536);
-                                     cpuContext->vu0_vpu_stat =
-                                         (cpuContext->vu0_vpu_stat & ~0x0600u) |
-                                         (m_vu1.state().stoppedByD ? 0x0200u : 0u) |
-                                         (m_vu1.state().stoppedByT ? 0x0400u : 0u); });
-    m_memory.setVu1MscntCallback([this](uint32_t top, uint32_t itop)
-                                 {
-                                     R5900Context *cpuContext = m_eeScheduler ? m_eeScheduler->currentContext() : nullptr;
-                                     if (!cpuContext)
-                                     {
-                                         cpuContext = &m_cpuContext;
-                                     }
-                                     m_vu1.state().dBitEnabled =
-                                         (cpuContext->vu0_fbrst & (1u << 10)) != 0u;
-                                     m_vu1.state().tBitEnabled =
-                                         (cpuContext->vu0_fbrst & (1u << 11)) != 0u;
-                                     m_vu1.resume(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE,
-                                                  m_memory.getVU1Data(), PS2_VU1_DATA_SIZE,
-                                                  m_gs, &m_memory, top, itop, 65536);
-                                     cpuContext->vu0_vpu_stat =
-                                         (cpuContext->vu0_vpu_stat & ~0x0600u) |
-                                         (m_vu1.state().stoppedByD ? 0x0200u : 0u) |
-                                         (m_vu1.state().stoppedByT ? 0x0400u : 0u); });
+    // Os microprogramas rodam na thread da VU1. Os bits D/T vem do EE e devolvem estado a ele: com
+    // algum ligado, espera a fila e roda aqui.
+    const auto runVu1 = [this](bool resume, uint32_t startPC, uint32_t top, uint32_t itop)
+    {
+        R5900Context *cpuContext = m_eeScheduler ? m_eeScheduler->currentContext() : nullptr;
+        if (!cpuContext)
+        {
+            cpuContext = &m_cpuContext;
+        }
+        const bool dBit = (cpuContext->vu0_fbrst & (1u << 10)) != 0u;
+        const bool tBit = (cpuContext->vu0_fbrst & (1u << 11)) != 0u;
+        const auto execute = [this, resume, startPC, top, itop, dBit, tBit]
+        {
+            m_vu1.state().dBitEnabled = dBit;
+            m_vu1.state().tBitEnabled = tBit;
+            if (resume)
+                m_vu1.resume(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE, m_memory.getVU1Data(), PS2_VU1_DATA_SIZE,
+                             m_gs, &m_memory, top, itop, 65536);
+            else
+                m_vu1.execute(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE, m_memory.getVU1Data(), PS2_VU1_DATA_SIZE,
+                              m_gs, &m_memory, startPC, top, itop, 65536);
+        };
+        if (!dBit && !tBit)
+        {
+            cpuContext->vu0_vpu_stat &= ~0x0600u;
+            Ps2Mtvu::run(execute);
+            return;
+        }
+        Ps2Mtvu::wait();
+        execute();
+        cpuContext->vu0_vpu_stat = (cpuContext->vu0_vpu_stat & ~0x0600u) |
+                                   (m_vu1.state().stoppedByD ? 0x0200u : 0u) |
+                                   (m_vu1.state().stoppedByT ? 0x0400u : 0u);
+    };
+    m_memory.setVu1MscalCallback([runVu1](uint32_t startPC, uint32_t top, uint32_t itop)
+                                 { runVu1(false, startPC, top, itop); });
+    m_memory.setVu1MscntCallback([runVu1](uint32_t top, uint32_t itop)
+                                 { runVu1(true, 0u, top, itop); });
     resetIop();
     m_vu0.reset();
     m_vu1.reset();
