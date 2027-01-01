@@ -13,6 +13,7 @@
 #include <cstring>
 #include <filesystem>
 #include <limits>
+#include <vector>
 #include <ps2_log.h>
 
 namespace
@@ -20,6 +21,36 @@ namespace
     constexpr uint8_t laneForComponent(uint32_t component)
     {
         return static_cast<uint8_t>(1u << (3u - component));
+    }
+
+    // Port: PS2X_VU1_CAPTURE=<pasta> salva cada microprograma de VU1 diferente (imagem de 16 KB), a entrada do
+    // recompilador de VU1. No maximo 32 imagens; so compara 16 KB por trabalho quando nada mudou.
+    void captureVu1Program(const uint8_t *code, uint32_t size)
+    {
+        static const char *directory = std::getenv("PS2X_VU1_CAPTURE");
+        if (!directory)
+            return;
+        static std::vector<uint8_t> last;
+        if (last.size() == size && std::memcmp(last.data(), code, size) == 0)
+            return;
+        last.assign(code, code + size);
+        uint64_t hash = 0xCBF29CE484222325ull;
+        for (uint32_t i = 0; i < size; ++i)
+            hash = (hash ^ code[i]) * 0x100000001B3ull;
+        static std::vector<uint64_t> seen;
+        if (seen.size() >= 32u || std::find(seen.begin(), seen.end(), hash) != seen.end())
+            return;
+        seen.push_back(hash);
+        std::error_code ec;
+        std::filesystem::create_directories(directory, ec);
+        char name[32];
+        std::snprintf(name, sizeof(name), "%016llx.bin", static_cast<unsigned long long>(hash));
+        if (std::FILE *file = std::fopen((std::filesystem::path(directory) / name).string().c_str(), "wb"))
+        {
+            std::fwrite(code, 1, size, file);
+            std::fclose(file);
+            std::fprintf(stderr, "[vu1] microprograma novo salvo: %s\n", name);
+        }
     }
 }
 
@@ -1634,7 +1665,10 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
     const int previousRoundingMode = std::fegetround();
     const bool useVuRounding = std::fesetround(FE_TOWARDZERO) == 0;
     const uint64_t budgetEnd = m_cycle + maxCycles;
+    const uint64_t firstCycle = m_cycle;
     bool programEnded = false;
+    if (codeSize == 16u * 1024u)
+        captureVu1Program(vuCode, codeSize);
     while (m_cycle < budgetEnd && !m_stopRequested)
     {
         commitReadyPipelines();
@@ -1824,6 +1858,15 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
         advanceOneCycle();
         if (programEnded)
             break;
+    }
+
+    if (codeSize == 16u * 1024u)
+    {
+        Ps2Profile::vu1Jobs.fetch_add(1, std::memory_order_relaxed);
+        Ps2Profile::vu1Cycles.fetch_add(m_cycle - firstCycle, std::memory_order_relaxed);
+        static unsigned cut = 0u;
+        if (!programEnded && m_cycle >= budgetEnd && ++cut <= 8u)
+            std::fprintf(stderr, "[vu1] trabalho cortado pelo limite de ciclos (pc=0x%x)\n", m_state.pc);
     }
 
     if (programEnded)

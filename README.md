@@ -1,4 +1,4 @@
-# Tarzan Untamed — versão para Windows
+﻿# Tarzan Untamed — versão para Windows
 
 <!-- Selo do RecompLauncher: descomentar quando a página do jogo existir.
 <p align="center">
@@ -14,9 +14,9 @@ O jogo de PlayStation 2 **Tarzan Untamed** (na Europa, *Disney's Tarzan - Freeri
 
 Ainda não há download. A primeira versão jogável sairá em [Releases](https://github.com/vitoralvesdev/recomp-ps2-pc-tarzan-untamed-port/releases), com launcher próprio que instala a partir da sua ISO.
 
-No launcher você escolhe a resolução (512 x 448 até 4K), janela, sem borda ou tela cheia, e 16:9 ([detalhes](docs/historico-tecnico.md#resolução-widescreen-e-saves-01012027)):
+No launcher (no modelo do port do Skate, com instalação pela ISO e logs) você escolhe a resolução (512 x 448 até 4K), janela, sem borda ou tela cheia, e 16:9 ([detalhes](docs/historico-tecnico.md#resolução-widescreen-e-saves-01012027)):
 
-- **Resolução:** o jogo é desenhado pela placa de vídeo, como no port do Skate. Visto nos menus; dentro da fase ainda não conferido.
+- **Resolução:** o jogo é desenhado pela placa de vídeo, como no port do Skate.
 - **16:9:** abre o campo de visão da câmera 3D, em vez de esticar a imagem; menus e textos ficam um pouco esticados. Câmera ainda não conferida em fase.
 - **Saves:** arquivos comuns na pasta `saves\profile-1`. Carregar um save depois desta mudança ainda não foi testado.
 
@@ -34,7 +34,7 @@ Integração com o [RecompLauncher](https://recomplauncher.com) planejada, como 
 
 ## Desempenho
 
-Ainda não medido.
+Dentro da fase o jogo ainda trava muito e não está jogável. Um medidor já grava no log onde o tempo é gasto.
 
 ## Como o port é feito
 

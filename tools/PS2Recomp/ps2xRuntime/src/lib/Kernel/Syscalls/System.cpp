@@ -1,4 +1,5 @@
 #include "Common.h"
+#include "runtime/ee_scheduler.h"
 #include "System.h"
 
 namespace ps2_syscalls
@@ -11,6 +12,7 @@ namespace ps2_syscalls
 
         if (runtime)
         {
+            runtime->eeScheduler().setVideoMode(static_cast<uint32_t>(videoMode));
             auto &gs = runtime->memory().gs();
             const uint64_t smode2 =
                 (static_cast<uint64_t>(interlaced) & 0x1ull) |

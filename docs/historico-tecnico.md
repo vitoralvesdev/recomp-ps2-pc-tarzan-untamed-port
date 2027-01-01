@@ -44,3 +44,28 @@
 
 - Dentro da fase o jogo fazia cerca de 1 quadro por segundo com o rasterizador por software. **Não foi medido com o renderizador de GPU.** Se continuar lento, o próximo candidato é o VU1 interpretado (`ps2_vu1_native.h` e o gerador do port do Skate).
 - O modelo do Tarzan aparecia incompleto com o software; ainda não reavaliado.
+
+## Launcher próprio e medidor de desempenho (01/01/2027)
+
+### Launcher
+
+- `Tarzan Untamed.exe` passou a usar a interface do launcher do port do Skate: JOGAR, ATUALIZAÇÕES, INSTALAÇÃO, CONFIGURAÇÕES e LOGS. Substitui a janela simples anterior.
+- Ficaram de fora o que é só do Skate (mods, idiomas, RetroAchievements, texturas HD, preparação de assets). Ainda não há capa do jogo nem ícone próprios.
+- Instalação: valida `SYSTEM.CNF` (PAL), o ELF e o SHA-256 dele, extrai o disco para `{dados}\game` e grava `launcher\install-state.ini`.
+- O contrato do RecompLauncher continua: `--prepare --game=<iso>` e `--play` (saída 20 se não instalado). O jogo é aberto com a pasta de logs como pasta de trabalho e a saída em `logs\game.log`.
+
+### Medidor de desempenho
+
+- O jogo escreve em `logs\game.log`, a cada 5 s, uma linha `[desempenho]`: trocas de tela do jogo por segundo, VSyncs, quadros da janela, tempo em VU1, VIF1, GIF e vértices, e o tempo e as esperas do renderizador de GPU.
+- Cada microprograma de VU1 diferente é salvo em `logs\vu1\` (dado do jogo: não é versionado). É a entrada do recompilador de VU1 que o port do Skate usa (`tools/aot/vu/vu1_recomp.cpp`), ainda não portado para cá.
+- Um aviso `[vu1] trabalho cortado` aparece se um trabalho de VU1 estourar o limite de ciclos, um dos suspeitos do modelo incompleto do Tarzan. Ainda não confirmado.
+
+### Ritmo do jogo (do port do Skate)
+
+O port do Skate tem um agendador próprio (`src/host/pc_scheduler.cpp`). Três mudanças dele, sem nada específico daquele jogo, foram levadas para o `EeScheduler` do runtime:
+
+- A contabilidade de timers e IOP é acertada a cada ~256 ciclos, e não a cada bloco recompilado.
+- O VBlank segue o relógio do computador (`TARZAN_NATIVE_VBLANK=0` volta ao anterior).
+- Um VBlank muito atrasado reancora no presente, sem disparar os perdidos em fila.
+
+Além disso, o VBlank passa a 50 Hz quando o jogo pede vídeo PAL; antes era sempre 60 Hz. Antes da mudança, nos menus, o medidor mostrava cerca de 40 VSyncs por segundo.

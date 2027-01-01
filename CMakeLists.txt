@@ -32,7 +32,7 @@ get_target_property(runner_sources ps2EntryRunner SOURCES)
 list(FILTER runner_sources EXCLUDE REGEX "register_functions[.]cpp$|/src/main[.]cpp$")
 set_property(TARGET ps2EntryRunner PROPERTY SOURCES "${runner_sources}")
 file(GLOB guest_sources CONFIGURE_DEPENDS "${TARZAN_GENERATED_DIR}/*.cpp")
-target_sources(ps2EntryRunner PRIVATE src/host/main.cpp src/host/port_setup.cpp src/platform/windows/renderer.cpp
+target_sources(ps2EntryRunner PRIVATE src/host/main.cpp src/host/port_setup.cpp src/host/perf_log.cpp src/platform/windows/renderer.cpp
  ${guest_sources})
 target_include_directories(ps2EntryRunner BEFORE PRIVATE "${TARZAN_GENERATED_DIR}")
 set_target_properties(ps2EntryRunner PROPERTIES OUTPUT_NAME TarzanUntamedRuntime
@@ -48,7 +48,7 @@ add_library(TarzanNativeGpu STATIC
  "${gpu_dir}/native_gpu_worker.cpp")
 target_link_libraries(TarzanNativeGpu PRIVATE ps2_runtime opengl32)
 target_compile_definitions(TarzanNativeGpu PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
-target_include_directories(ps2EntryRunner PRIVATE "${gpu_dir}")
+target_include_directories(ps2EntryRunner PRIVATE "${gpu_dir}" src/host)
 target_link_libraries(ps2EntryRunner PRIVATE TarzanNativeGpu)
 
 if(MSVC)
