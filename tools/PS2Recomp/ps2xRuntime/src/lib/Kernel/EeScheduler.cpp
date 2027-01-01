@@ -189,7 +189,7 @@ void EeScheduler::run()
             {
                 copyMainContextToRuntime();
                 publishIdleDebugContext();
-                publishSnapshot();
+                publishSnapshotExact();
                 waitForEvent();
                 continue;
             }
@@ -345,7 +345,7 @@ void EeScheduler::run()
     m_guestExecuting.store(false, std::memory_order_release);
     m_running.store(false, std::memory_order_release);
     copyMainContextToRuntime();
-    publishSnapshot();
+    publishSnapshotExact();
 }
 
 void EeScheduler::requestStop()
@@ -1535,6 +1535,17 @@ EeKernelSnapshot EeScheduler::snapshot() const
 
 void EeScheduler::publishSnapshot()
 {
+    // Port (medido no port do Skate): quase toda chamada de sistema chega aqui, e o snapshot aloca e ordena as listas
+    // de threads, semaforos e flags. Ele so alimenta diagnosticos, entao basta um a cada ~1 ms de jogo.
+    constexpr uint64_t kSnapshotIntervalCycles = 295000u;
+    if (m_snapshotSequence != 0u && m_eeCycle - m_snapshotCycle < kSnapshotIntervalCycles)
+        return;
+    publishSnapshotExact();
+}
+
+void EeScheduler::publishSnapshotExact()
+{
+    m_snapshotCycle = m_eeCycle;
     EeKernelSnapshot next{};
     next.sequence = ++m_snapshotSequence;
     next.eeCycle = m_eeCycle;

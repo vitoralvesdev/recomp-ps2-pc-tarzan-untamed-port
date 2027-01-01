@@ -70,3 +70,28 @@ O port do Skate tem um agendador próprio (`src/host/pc_scheduler.cpp`). Três m
 
 Além disso, o VBlank passa a 50 Hz quando o jogo pede vídeo PAL; antes era sempre 60 Hz. Antes da mudança, nos menus, o medidor mostrava cerca de 40 VSyncs por segundo.
 - O launcher guarda o log da partida anterior em `logs\game-anterior.log`.
+
+## VU1 recompilada, IOP e som (01/01/2027)
+
+### VU1
+
+- `tools/vu-aot` traz o recompilador e o núcleo de VU do port do Skate (GPL-3.0). O núcleo substitui o interpretador do runtime; programa sem versão compilada continua interpretado.
+- A entrada são as imagens de 16 KB que o jogo grava em `logs\vu1\`; a saída vai para `src\generated-vu\` (não versionada). `Compilar-Port.ps1` gera sozinho quando há capturas. Havia 13, de uma fase.
+- Gerado em modo exato (`VU1_RECOMP_EXACT_FMAC=1`, `VU1_RECOMP_NORM_LOADS=1`). No modo rápido, o verificador (`PS2X_VU1_VERIFY=1`) apontou diferenças no acumulador e em flags de status. O modo exato **não foi verificado em execução**.
+
+### IOP
+
+- O IOP interpretado passa a rodar em blocos de 4096 ciclos de EE e o tempo dele aparece como `iop=` na linha `[desempenho]`.
+
+### Em aberto
+
+- **Travamento:** num teste com o verificador ligado, o jogo caiu para 5 fps com VU1 e GPU quase ociosas. A causa não é conhecida; a próxima partida com `iop=` ajuda a separar.
+- **Som:** os módulos do disco (`LIBSD`, `SDRDRV`, `SNDCDRT`) são carregados e executados, mas o SPU2 em `ps2xIOP` só guarda registradores: não há vozes nem mixagem. Os arquivos de áudio já estavam extraídos (os 107 arquivos da ISO conferidos).
+- **Emendas no fundo dos menus:** linhas escuras entre os blocos da imagem em resolução alta, ainda não investigadas.
+
+### Correções trazidas do port do Skate (01/01/2027, sem medição no Tarzan)
+
+- `publishSnapshot` do agendador: no máximo um a cada 295.000 ciclos de EE; no Skate era cerca de 10% da thread do jogo.
+- `dispatchGuestBranch`: uma leitura da tabela de funções por chamada.
+- LTCG em `ps2_runtime` e no renderizador.
+- **Não portada:** a thread de gráficos (`async_gfx`). O Tarzan alimenta o VIF1 pelo anel MFIFO e para no meio do fluxo por interrupção do VIF1; o desenho do Skate trata só envios inteiros de DMA. É o próximo passo se a fase continuar abaixo de 50 fps.

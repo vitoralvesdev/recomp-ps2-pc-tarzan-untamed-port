@@ -610,7 +610,15 @@ void PS2Runtime::notifyIopSifTransfer(uint8_t *rdram, const ps2x::iop::SifTransf
 
 void PS2Runtime::advanceIopEeCycles(uint64_t eeCycles) noexcept
 {
-    m_iopSubsystem->runEeCycles(eeCycles);
+    // Port: o IOP interpretado roda em blocos de ~4096 ciclos de EE (14 us) em vez de a cada lote do EE, e o tempo
+    // dele aparece na linha [desempenho].
+    static uint64_t pending = 0;
+    pending += eeCycles;
+    if (pending < 4096u)
+        return;
+    Ps2Profile::Timer<decltype(Ps2Profile::iopNs)> timer(Ps2Profile::iopNs);
+    m_iopSubsystem->runEeCycles(pending);
+    pending = 0;
 }
 
 void PS2Runtime::resetIop()
@@ -1379,7 +1387,12 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
         return false;
     }
 
-    if (!hasFunction(targetPc))
+    // Port (do Skate): uma leitura da tabela no lugar de hasFunction + lookupFunction em cada chamada do jogo.
+    uint32_t slot = 0u;
+    const RecompiledFunction targetFn =
+        generatedFunctionTableSlot(targetPc, slot) ? g_ps2RecompiledFunctionTable[slot] : nullptr;
+
+    if (targetFn == nullptr)
     {
         reportMissingFunction(rdram, ctx, targetPc, sourcePc, kind, debugName);
 
@@ -1401,7 +1414,7 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
         return false;
     }
 
-    RecompiledFunction targetFn = lookupFunction(targetPc);
+    pushDispatchPc(targetPc);
     const uint32_t entryPc = ctx->pc;
     const uint32_t entrySp = getRegU32(ctx, 29);
     targetFn(rdram, ctx, this);

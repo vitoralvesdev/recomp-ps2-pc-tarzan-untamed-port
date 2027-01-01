@@ -10,6 +10,10 @@
 #include <iostream>
 #include <string>
 
+#ifdef TARZAN_VU_GENERATED
+void registerGeneratedVu1Programs();  // src/generated-vu/vu1_programs.cpp
+#endif
+
 void selectTarzanRenderer(PS2Runtime& runtime); // src/platform/windows/renderer.cpp
 
 namespace {
@@ -90,6 +94,9 @@ void setupSaves() {
 } // namespace
 
 void setupTarzanPort(PS2Runtime& runtime) {
+#ifdef TARZAN_VU_GENERATED
+    registerGeneratedVu1Programs();
+#endif
     // Microprogramas de VU1 do jogo, para recompila-los: salvos uma vez na pasta de trabalho (logs).
     if (setting("PS2X_VU1_CAPTURE", "").empty()) _putenv_s("PS2X_VU1_CAPTURE", "vu1");
     // Sem launcher (Jogar.cmd, testes): mesma qualidade padrao do launcher, 3x (1080p).
