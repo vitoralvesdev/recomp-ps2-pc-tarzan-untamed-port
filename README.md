@@ -34,6 +34,7 @@ Integração com o [RecompLauncher](https://recomplauncher.com) planejada, como 
 
 ## Desempenho
 
+- **Corpo dos personagens (a confirmar em jogo):** o Tarzan aparecia só com a cabeça porque o recompilador gravava errado as matrizes dos ossos.
 - Os programas gráficos do console (VU1) capturados em jogo agora são traduzidos para código do PC, com o recompilador do port do Skate.
 - **Fase ainda não confirmada:** os 50 fps sem travamentos não foram verificados. Um medidor grava no log onde o tempo é gasto.
 - **Sem som:** o chip de áudio do console (SPU2) ainda não é emulado.

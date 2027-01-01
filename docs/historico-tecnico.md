@@ -95,3 +95,11 @@ Além disso, o VBlank passa a 50 Hz quando o jogo pede vídeo PAL; antes era sem
 - `dispatchGuestBranch`: uma leitura da tabela de funções por chamada.
 - LTCG em `ps2_runtime` e no renderizador.
 - **Não portada:** a thread de gráficos (`async_gfx`). O Tarzan alimenta o VIF1 pelo anel MFIFO e para no meio do fluxo por interrupção do VIF1; o desenho do Skate trata só envios inteiros de DMA. É o próximo passo se a fase continuar abaixo de 50 fps.
+
+## Corpo dos personagens: VSQI com operandos trocados (01/01/2027)
+
+Sintoma: só a cabeça do Tarzan era desenhada. O corpo é deformado no EE por `fn_vComputeDeformationOnObject`, que roda um microprograma de VU0 (`vcallms 0x0`) sobre a paleta de matrizes que `fn_vFillWorkMatrixPalette` grava na memória de dados da VU0 com `vsqi`.
+
+Causa: o PS2Recomp lia `VSQI`/`VSQD` com os campos invertidos. Em `vsqi fs, (it++)` o endereço está no campo `ft` e o dado no campo `fs` (o contrário de `VLQI`). `vsqi vf2, (vi1++)` virava "grava `vf1` no endereço de `vi2`"; só a primeira linha de cada matriz (`vf1`, `vi1`) saía certa por coincidência.
+
+Correção em `vu_translation_helpers.cpp` e no teste que afirmava a ordem antiga. No código regenerado muda apenas `fn_vFillWorkMatrixPalette`. Os demais tipos de instrução de VU0 usados pelo jogo foram conferidos por um exemplo de cada. Não verificado em jogo. O port do Skate tem o mesmo trecho no recompilador.
