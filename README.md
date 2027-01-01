@@ -8,11 +8,17 @@
 
 O jogo de PlayStation 2 **Tarzan Untamed** (na Europa, *Disney's Tarzan - Freeride*) recompilado para rodar direto no **Windows x64**, sem emulador. Projeto não oficial: você precisa do seu próprio disco (só a versão europeia, `SLES_503.50`, está em trabalho).
 
-> **Em desenvolvimento (31/12/2026). Ainda não há versão jogável.** O disco foi extraído, o executável foi analisado no Ghidra e a recompilação está em andamento.
+> **Em desenvolvimento (01/01/2027). Ainda não há download.** No PC de desenvolvimento o jogo abre, passa pelos menus, salva um jogo novo e carrega a primeira fase.
 
 ## Como jogar
 
 Ainda não há download. A primeira versão jogável sairá em [Releases](https://github.com/vitoralvesdev/recomp-ps2-pc-tarzan-untamed-port/releases), com launcher próprio que instala a partir da sua ISO.
+
+No launcher você escolhe a resolução (512 x 448 até 4K), janela, sem borda ou tela cheia, e 16:9 ([detalhes](docs/historico-tecnico.md#resolução-widescreen-e-saves-01012027)):
+
+- **Resolução:** o jogo é desenhado pela placa de vídeo, como no port do Skate. Visto nos menus; dentro da fase ainda não conferido.
+- **16:9:** abre o campo de visão da câmera 3D, em vez de esticar a imagem; menus e textos ficam um pouco esticados. Câmera ainda não conferida em fase.
+- **Saves:** arquivos comuns na pasta `saves\profile-1`. Carregar um save depois desta mudança ainda não foi testado.
 
 ## Controles
 
@@ -20,7 +26,7 @@ Ainda não testados neste jogo.
 
 ## Requisitos
 
-Windows x64. Placa de vídeo, processador, memória e espaço mínimos ainda não foram medidos.
+Windows x64 e placa de vídeo com **OpenGL 4.6**. Processador, memória e espaço mínimos ainda não foram medidos.
 
 ## RecompLauncher
 

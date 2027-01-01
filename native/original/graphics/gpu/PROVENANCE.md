@@ -6,7 +6,7 @@ Preserved source copyright notices and GPL-3.0 license are included.
 No PCSX2 GS implementation was imported.
 Local changes: local include paths, existing GS interface compatibility, readback-only presentation.
 
-Tarzan port: copied from recomp-ps2-pc-disneys-extreme-skate-adventure (native/original/graphics/gpu); the only change is
-the internal-scale cap, which here follows the 512-column picture of this game.
+Tarzan port: copied from recomp-ps2-pc-disneys-extreme-skate-adventure (native/original/graphics/gpu); the changes are
+the internal-scale cap, which here follows the 512-column picture of this game, and a shorter per-present log.
 
 Disney additions: bounded Windows GPU worker, deterministic ownership of queued uploads, FBA alpha-bit shader handling, explicit GPU completion in offline benchmarks.

@@ -23,9 +23,10 @@ constexpr wchar_t kTitle[] = L"Tarzan Untamed";
 
 struct Layout {
     fs::path exeDir, game, saves, logs, state, runtime;
+    bool development = false; // repositorio: o disco extraido ja esta no lugar
     fs::path elf() const { return game / kBootElf; }
     fs::path installState() const { return state / L"install-state.ini"; }
-    bool installed() const { return ds::fileExists(installState()) && ds::fileExists(elf()); }
+    bool installed() const { return (development || ds::fileExists(installState())) && ds::fileExists(elf()); }
 };
 
 std::wstring environment(const wchar_t* name) {
@@ -43,6 +44,7 @@ Layout detect() {
     if (data.empty() && fs::is_directory(l.exeDir / L"original" / L"extracted", ec)) {
         data = l.exeDir; // repositorio de desenvolvimento
         l.game = l.exeDir / L"original" / L"extracted";
+        l.development = true;
     } else {
         if (data.empty()) data = ds::localAppDataDirectory() / L"HighSky" / L"TarzanUntamed";
         l.game = data / L"game";
@@ -168,7 +170,7 @@ bool startGame(const Layout& l, PROCESS_INFORMATION& process, std::wstring& erro
     applyEnvironment(l);
     std::wstring command = ds::quoteArgument(l.runtime.wstring()) + L" " + ds::quoteArgument(l.elf().wstring());
     const BOOL ok = CreateProcessW(l.runtime.c_str(), command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
-                                   nullptr, l.saves.c_str(), &startup, &process);
+                                   nullptr, l.logs.c_str(), &startup, &process);
     if (!ok) error = ds::windowsErrorMessage(GetLastError());
     if (log != INVALID_HANDLE_VALUE) CloseHandle(log);
     return ok == TRUE;

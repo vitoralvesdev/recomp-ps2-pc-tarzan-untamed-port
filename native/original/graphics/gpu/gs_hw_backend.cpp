@@ -3480,7 +3480,7 @@ PresentationFrame GSHwBackend::Present(const GSPresentationRequest &request)
         static unsigned shown = 0u;
         static uint64_t lastPmode = ~0ull, lastFb1 = ~0ull, lastFb2 = ~0ull;
         const bool changed = request.pmode != lastPmode || request.dispfb1 != lastFb1 || request.dispfb2 != lastFb2;
-        if (shown < 300u || changed) {
+        if (shown < 20u || (d.statsEnabled && changed)) {
             ++shown;
             lastPmode = request.pmode; lastFb1 = request.dispfb1; lastFb2 = request.dispfb2;
             const uint32_t fbp1val = static_cast<uint32_t>(request.dispfb1 & 0x1FFu);

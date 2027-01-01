@@ -30,6 +30,11 @@ void widescreenFrustum(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
     if (ctx->pc == 0x3f4c80u && GPR_U32(ctx, 31) == kCameraFrustumReturn) {
         ctx->f[12] *= 4.0f / 3.0f;
         ctx->f[13] *= 4.0f / 3.0f;
+        static bool reported = false;
+        if (!reported) {
+            reported = true;
+            std::cout << "[widescreen] campo de visao da camera 3D alargado para 16:9" << std::endl;
+        }
     }
     osrSetFrustum_0x3f4c80(rdram, ctx, runtime);
 }
