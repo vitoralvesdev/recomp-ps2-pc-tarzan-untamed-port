@@ -11,3 +11,14 @@
 ## Ferramentas
 
 - O CMake e o JDK da pasta `tools\` do port do Skate rodam em integridade baixa e não gravam fora dela; os scripts usam o CMake do Visual Studio e o JDK instalado.
+
+## Base da recompilação (01/01/2027)
+
+- [ran-j/PS2Recomp](https://github.com/ran-j/PS2Recomp) (GPL-3.0), fixado no commit `e5636981a1c9de368f6b71e819c3dc188dfedbf4`, com as correções de `vendor/PS2Recomp-port.patch`, feitas no port do Disney's Extreme Skate Adventure (referência deste projeto). As correções próprias do Tarzan estão em `tools/PS2Recomp`.
+- Ghidra 12.1.4, perfil R5900 com a extensão Emotion Engine.
+
+## Estado do boot (01/01/2027)
+
+- Correções no runtime: fila MFIFO do VIF1 com parada por interrupção, comandos VIF divididos entre pacotes, contador COP0, cópia de imagem, buffers e profundidade no GS, retomada de chamada recursiva e posição das pilhas de callback.
+- O rasterizador por software divide primitivas grandes entre os núcleos (menus de ~8 para ~21 quadros por segundo; fase em ~1).
+- Vídeos do jogo são pulados.
