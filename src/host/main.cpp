@@ -1,6 +1,7 @@
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
 #include "games_database.h"
+#include "port_setup.h"
 #if defined(PS2X_ENABLE_DEBUG_UI) && !defined(PLATFORM_VITA)
 #include "ps2_debug_panel.h"
 #endif
@@ -248,6 +249,7 @@ int main(int argc, char *argv[])
         runtime.replaceFunction(0x239C38u, returnOne); // sceMtapInit
         runtime.replaceFunction(0x239EB8u, returnOne); // sceMtapPortOpen
 
+        setupTarzanPort(runtime);
         runtime.run();
 
 #ifdef _DEBUG

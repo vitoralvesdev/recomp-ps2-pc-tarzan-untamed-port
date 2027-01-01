@@ -17,6 +17,7 @@
 #include "ps2x/iop/iop_subsystem.h"
 
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <fstream>
 #include <algorithm>
@@ -2441,7 +2442,43 @@ void PS2Runtime::run()
         });
         uint32_t presentWidth = FB_WIDTH;
         uint32_t presentHeight = DEFAULT_DISPLAY_HEIGHT;
-        UploadFrame(frameTex, this, presentWidth, presentHeight);
+        // Port: a GPU backend hands its picture over as a texture of the window's context (no CPU copy).
+        HostPicture picture{};
+        bool hostPicture = false;
+        if (m_hostPictureProvider)
+        {
+            static uint64_t latchedTick = std::numeric_limits<uint64_t>::max();
+            const uint64_t currentTick = m_eeScheduler->currentVSyncTick();
+            if (currentTick != latchedTick)
+            {
+                gs().latchHostPresentationFrame();
+                latchedTick = currentTick;
+            }
+            hostPicture = m_hostPictureProvider(picture);
+        }
+        Texture2D shown = frameTex;
+        if (hostPicture)
+        {
+            shown = Texture2D{picture.texture, picture.width, picture.height, 1, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8};
+            presentWidth = picture.width > 0 ? static_cast<uint32_t>(picture.width) : FB_WIDTH;
+            presentHeight = picture.height > 0 ? static_cast<uint32_t>(picture.height) : DEFAULT_DISPLAY_HEIGHT;
+            // A picture much larger than the window (4K in a small window) shimmers with one bilinear sample:
+            // average it down through mipmaps instead.
+            static uint64_t mipmappedSequence = 0u;
+            if (shown.id != 0u && shown.height * 4 > GetRenderHeight() * 5 && picture.sequence != mipmappedSequence)
+            {
+                mipmappedSequence = picture.sequence;
+                SetTraceLogLevel(LOG_WARNING); // raylib would log every generation
+                GenTextureMipmaps(&shown);
+                SetTextureFilter(shown, TEXTURE_FILTER_TRILINEAR);
+                SetTraceLogLevel(LOG_INFO);
+            }
+        }
+        else
+        {
+            UploadFrame(frameTex, this, presentWidth, presentHeight);
+            shown = frameTex;
+        }
 
         BeginDrawing();
         ClearBackground(BLACK);
@@ -2449,16 +2486,17 @@ void PS2Runtime::run()
         const float srcHeight = static_cast<float>(std::max<uint32_t>(1u, presentHeight));
         const float screenWidth = static_cast<float>(GetScreenWidth());
         const float screenHeight = static_cast<float>(GetScreenHeight());
-        const float scale = std::min(screenWidth / srcWidth, screenHeight / srcHeight);
-        const float dstWidth = srcWidth * scale;
-        const float dstHeight = srcHeight * scale;
+        const float aspect = m_hostDisplayAspect > 0.0f ? m_hostDisplayAspect : srcWidth / srcHeight;
+        const float dstWidth = std::min(screenWidth, screenHeight * aspect);
+        const float dstHeight = dstWidth / aspect;
         const Rectangle srcRect{0.0f, 0.0f, srcWidth, srcHeight};
         const Rectangle dstRect{
             (screenWidth - dstWidth) * 0.5f,
             (screenHeight - dstHeight) * 0.5f,
             dstWidth,
             dstHeight};
-        DrawTexturePro(frameTex, srcRect, dstRect, Vector2{0.0f, 0.0f}, 0.0f, WHITE);
+        if (shown.id != 0u)
+            DrawTexturePro(shown, srcRect, dstRect, Vector2{0.0f, 0.0f}, 0.0f, WHITE);
         if (m_debugUiInitialized && m_debugUiDrawCallback)
         {
             m_debugUiDrawCallback(*this, m_debugUiUserData);

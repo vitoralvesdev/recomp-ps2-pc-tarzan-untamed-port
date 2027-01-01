@@ -8,7 +8,9 @@
 #include <commdlg.h>
 #include <shellapi.h>
 
+#include <algorithm>
 #include <cstdio>
+#include <fstream>
 #include <thread>
 
 namespace {
@@ -98,7 +100,60 @@ int install(const Layout& l, const fs::path& isoPath, const std::function<void(d
     return 0;
 }
 
-// Abre o runtime com os saves como pasta de trabalho (mc0/mc1) e o log em logs\game.log.
+// Opcoes de video em {dados}\launcher\config.ini, com as mesmas chaves do port do Skate. O RecompLauncher
+// escreve o mesmo arquivo (recomplauncher.json).
+struct Settings {
+    int renderScale = 3; // PS2X_GS_HW_SCALE
+    int windowMode = 0;  // indice em kWindowModes
+    bool widescreen = true;
+};
+constexpr int kScales[] = {1, 2, 3, 4, 6};
+constexpr const wchar_t* kScaleLabels[] = {L"Original (512 x 448)", L"2x (1024 x 896) - 720p",
+                                           L"3x (1536 x 1344) - 1080p", L"4x (2048 x 1792) - 1440p",
+                                           L"4K (3072 x 2688)"};
+constexpr const wchar_t* kWindowModes[] = {L"windowed", L"borderless", L"fullscreen"};
+constexpr const wchar_t* kWindowLabels[] = {L"Janela", L"Sem borda", L"Tela cheia"};
+
+Settings loadSettings(const Layout& l) {
+    Settings s;
+    std::ifstream file(l.state / L"config.ini", std::ios::binary);
+    std::string text;
+    while (std::getline(file, text)) {
+        while (!text.empty() && (text.back() == '\r' || text.back() == ' ')) text.pop_back();
+        const size_t equals = text.find('=');
+        if (equals == std::string::npos) continue;
+        const std::string key = text.substr(0, equals), value = text.substr(equals + 1);
+        if (key == "render_scale") {
+            for (int scale : kScales)
+                if (value == std::to_string(scale)) s.renderScale = scale;
+        } else if (key == "window_mode") {
+            for (int i = 0; i < 3; ++i)
+                if (value == ds::toUtf8(kWindowModes[i])) s.windowMode = i;
+        } else if (key == "widescreen") {
+            s.widescreen = value != "0";
+        }
+    }
+    return s;
+}
+
+bool saveSettings(const Layout& l, const Settings& s, std::wstring& error) {
+    const std::string text = "render_scale=" + std::to_string(s.renderScale) +
+                             "\r\nwindow_mode=" + ds::toUtf8(kWindowModes[s.windowMode]) +
+                             "\r\nwidescreen=" + (s.widescreen ? "1" : "0") + "\r\n";
+    return ds::ensureDirectory(l.state, error) && ds::writeTextFileAtomic(l.state / L"config.ini", text, error);
+}
+
+void applyEnvironment(const Layout& l) {
+    const Settings s = loadSettings(l);
+    // No modo Big Picture do RecompLauncher o jogo e visto do sofa: tela cheia.
+    const int window = environment(L"RECOMPLAUNCHER_MODE") == L"bigpicture" ? 2 : s.windowMode;
+    SetEnvironmentVariableW(L"PS2X_GS_HW_SCALE", std::to_wstring(s.renderScale).c_str());
+    SetEnvironmentVariableW(L"TARZAN_WINDOW_MODE", kWindowModes[window]);
+    SetEnvironmentVariableW(L"TARZAN_WIDESCREEN", s.widescreen ? L"1" : L"0");
+    SetEnvironmentVariableW(L"TARZAN_SAVE_ROOT", (l.saves / L"profile-1").c_str());
+}
+
+// Abre o runtime com as opcoes escolhidas, os saves em saves\profile-1 e o log em logs\game.log.
 bool startGame(const Layout& l, PROCESS_INFORMATION& process, std::wstring& error) {
     if (!ds::fileExists(l.runtime)) { error = L"Falta " + l.runtime.wstring(); return false; }
     if (!ds::ensureDirectory(l.saves, error) || !ds::ensureDirectory(l.logs, error)) return false;
@@ -110,6 +165,7 @@ bool startGame(const Layout& l, PROCESS_INFORMATION& process, std::wstring& erro
         startup.dwFlags = STARTF_USESTDHANDLES;
         startup.hStdOutput = startup.hStdError = log;
     }
+    applyEnvironment(l);
     std::wstring command = ds::quoteArgument(l.runtime.wstring()) + L" " + ds::quoteArgument(l.elf().wstring());
     const BOOL ok = CreateProcessW(l.runtime.c_str(), command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
                                    nullptr, l.saves.c_str(), &startup, &process);
@@ -131,11 +187,20 @@ int play(const Layout& l, std::wstring& error) {
 }
 
 // --- janela --------------------------------------------------------------------
-constexpr int kInstall = 1, kPlay = 2;
+constexpr int kInstall = 1, kPlay = 2, kScale = 3, kWindow = 4, kWide = 5;
 constexpr UINT kProgress = WM_APP, kDone = WM_APP + 1;
-HWND gStatus, gInstall, gPlay;
+HWND gStatus, gInstall, gPlay, gScale, gWindow, gWide;
 Layout gLayout;
 bool gBusy = false;
+
+void storeSettings(HWND window) {
+    Settings s;
+    s.renderScale = kScales[std::max<LRESULT>(0, SendMessageW(gScale, CB_GETCURSEL, 0, 0))];
+    s.windowMode = static_cast<int>(std::max<LRESULT>(0, SendMessageW(gWindow, CB_GETCURSEL, 0, 0)));
+    s.widescreen = SendMessageW(gWide, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    std::wstring error;
+    if (!saveSettings(gLayout, s, error)) MessageBoxW(window, error.c_str(), kTitle, MB_ICONERROR);
+}
 
 void refresh() {
     SetWindowTextW(gStatus, gLayout.installed() ? L"Pronto para jogar."
@@ -169,6 +234,9 @@ void chooseAndInstall(HWND window) {
 LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
     switch (message) {
     case WM_COMMAND:
+        if ((LOWORD(wparam) == kScale || LOWORD(wparam) == kWindow) && HIWORD(wparam) == CBN_SELCHANGE)
+            storeSettings(window);
+        if (LOWORD(wparam) == kWide) storeSettings(window);
         if (LOWORD(wparam) == kInstall) chooseAndInstall(window);
         if (LOWORD(wparam) == kPlay) {
             PROCESS_INFORMATION process{};
@@ -211,7 +279,7 @@ int runWindow(HINSTANCE instance) {
     cls.lpszClassName = L"TarzanLauncher";
     RegisterClassW(&cls);
     HWND window = CreateWindowExW(0, cls.lpszClassName, kTitle, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-                                  CW_USEDEFAULT, CW_USEDEFAULT, 480, 200, nullptr, nullptr, instance, nullptr);
+                                  CW_USEDEFAULT, CW_USEDEFAULT, 480, 340, nullptr, nullptr, instance, nullptr);
     const auto font = reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT));
     auto child = [&](const wchar_t* type, const wchar_t* text, DWORD style, int x, int y, int w, int h, int id) {
         HWND c = CreateWindowExW(0, type, text, WS_CHILD | WS_VISIBLE | style, x, y, w, h, window,
@@ -220,8 +288,20 @@ int runWindow(HINSTANCE instance) {
         return c;
     };
     gStatus = child(L"STATIC", L"", SS_CENTER, 20, 30, 424, 24, 0);
-    gInstall = child(L"BUTTON", L"Escolher ISO e instalar", BS_PUSHBUTTON, 40, 90, 180, 40, kInstall);
-    gPlay = child(L"BUTTON", L"JOGAR", BS_DEFPUSHBUTTON, 244, 90, 180, 40, kPlay);
+    const Settings settings = loadSettings(gLayout);
+    child(L"STATIC", L"Resolução", 0, 40, 74, 110, 20, 0);
+    gScale = child(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 156, 70, 268, 200, kScale);
+    for (const wchar_t* label : kScaleLabels) SendMessageW(gScale, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
+    for (int i = 0; i < 5; ++i)
+        if (kScales[i] == settings.renderScale) SendMessageW(gScale, CB_SETCURSEL, i, 0);
+    child(L"STATIC", L"Janela", 0, 40, 110, 110, 20, 0);
+    gWindow = child(L"COMBOBOX", L"", CBS_DROPDOWNLIST, 156, 106, 268, 200, kWindow);
+    for (const wchar_t* label : kWindowLabels) SendMessageW(gWindow, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
+    SendMessageW(gWindow, CB_SETCURSEL, settings.windowMode, 0);
+    gWide = child(L"BUTTON", L"Widescreen 16:9 (mais cenário dos lados)", BS_AUTOCHECKBOX, 156, 142, 268, 24, kWide);
+    SendMessageW(gWide, BM_SETCHECK, settings.widescreen ? BST_CHECKED : BST_UNCHECKED, 0);
+    gInstall = child(L"BUTTON", L"Escolher ISO e instalar", BS_PUSHBUTTON, 40, 220, 180, 40, kInstall);
+    gPlay = child(L"BUTTON", L"JOGAR", BS_DEFPUSHBUTTON, 244, 220, 180, 40, kPlay);
     refresh();
     ShowWindow(window, SW_SHOW);
     MSG msg{};
