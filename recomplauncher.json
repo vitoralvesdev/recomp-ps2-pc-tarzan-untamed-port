@@ -1,0 +1,36 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "repo": "vitoralvesdev/recomp-ps2-pc-tarzan-untamed-port",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your disc image (.iso) of the European PlayStation 2 release, serial SLES-50350.",
+      "formats": [{ "type": "file", "extensions": ["iso"] }],
+      "check": { "iso9660": "SLES_503.50" }
+    }
+  ],
+  "prepare": {
+    "program": ["Tarzan Untamed.exe"],
+    "args": ["--prepare", "--game={input:game}"],
+    "label": "Game data from your disc",
+    "done": ["{data}/launcher/install-state.ini"],
+    "keeps_copy": true
+  },
+  "start": { "program": ["Tarzan Untamed.exe"], "args": ["--play"], "opens": "game" },
+  "saves": ["{data}/saves"],
+  "folders": {
+    "game": [{ "path": "{data}/game" }],
+    "saves": [{ "path": "{data}/saves" }],
+    "logs": [{ "path": "{data}/logs" }]
+  },
+  "actions": [
+    { "id": "saves", "label": "Open Saves Folder", "open": "saves" },
+    { "id": "logs", "label": "Open Logs Folder", "open": "logs" }
+  ],
+  "exit_codes": { "20": "The game isn't set up yet. Set it up again with your European disc image." },
+  "system": {
+    "windows": { "version": "10", "graphics": { "opengl": "3.3" } },
+    "minimum": { "os": "Windows 10 or 11, 64-bit", "gpu": "A graphics card with OpenGL 3.3", "storage": "About 1.5 GB" }
+  }
+}

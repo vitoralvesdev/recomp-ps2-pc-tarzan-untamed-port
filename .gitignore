@@ -1,26 +1,56 @@
+# Dados protegidos: fornecidos localmente pelo jogador.
 /original/
 /assets/
 /mc0/
 /mc1/
+*.[iI][sS][oO]
+*.[cC][hH][dD]
+*.[cC][sS][oO]
+*.[cC][uU][eE]
+*.[bB][iI][nN]
+*.[eE][lL][fF]
+*.[iI][rR][xX]
+*.[pP][sS][sS]
+*.[vV][aA][gG]
+*.[wW][aA][vV]
+SLES_503.50
+*.zip
+*.7z
+*.rar
+
+# Credenciais.
+.env
+.env.*
+*.pem
+*.key
+
+# Produtos de compilacao e diagnosticos.
 /build/
 /dist/
 /runtime/
 /analysis/
-/recomp/output/
-/src/generated*/
-/tools/
-*.[iI][sS][oO]
-*.[eE][lL][fF]
-*.[iI][rR][xX]
-*.[bB][iI][nN]
-*.[cC][hH][dD]
-*.zip
-*.7z
 *.exe
 *.dll
 *.pdb
 *.obj
 *.lib
 *.log
-.env
+*.png
+*.ppm
 __pycache__/
+
+# Fontes geradas a partir do jogo.
+src/generated-*/
+/tools/PS2Recomp/ps2xRuntime/include/ps2_recompiled_*.h
+
+# Ferramentas open source versionadas em tools/ (os padroes acima nao valem aqui), como no port do Skate.
+!/tools/**
+/tools/ghidra-user/
+/tools/jdk-25/lib/src.zip
+/tools/ghidra-12.1.4/docs/GhidraAPI_javadoc.zip
+/tools/*.zip
+/tools/PS2Recomp/ps2xRuntime/include/ps2_recompiled_*.h
+
+# Gerados na maquina local (contem caminhos do usuario)
+/tools/**/build/reports/
+/tools/**/*.bak
