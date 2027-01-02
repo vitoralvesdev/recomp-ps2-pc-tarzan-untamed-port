@@ -57,3 +57,6 @@ src/generated-*/
 # Gerados na maquina local (contem caminhos do usuario)
 /tools/**/build/reports/
 /tools/**/*.bak
+
+# Imagens do README
+!/docs/*.png
