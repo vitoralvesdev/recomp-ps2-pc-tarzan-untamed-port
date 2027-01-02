@@ -280,6 +280,8 @@ public:
     void requestStop();
     void postEvent(EeEvent event);
     [[nodiscard]] bool checkpointDue(uint32_t cycles = kGeneratedCheckpointCycles) noexcept;
+    // Port: 50 Hz quando o jogo pede video PAL (SCE_GS_PAL = 3), 60 Hz nos demais modos.
+    void setVideoMode(uint32_t mode);
     void accountCycles(uint32_t cycles) noexcept;
     [[nodiscard]] bool isExecutingGuest() const noexcept;
     [[nodiscard]] uint64_t eeCycle() const noexcept { return m_eeCycle; }
@@ -428,7 +430,9 @@ private:
     bool m_insideInterrupt = false;
     uint32_t m_pendingEeTimerInterrupts = 0;
     uint64_t m_eeCycle = 0;
+    // Port: ciclos ainda nao contabilizados (ver checkpointDue) e periodo do VBlank do modo de video atual.
     uint64_t m_accountCycleCarry = 0;
+    std::atomic<uint32_t> m_vblankPeriodUs{16667u};
     uint64_t m_sliceEndCycle = kDefaultTimeSliceCycles;
     std::thread::id m_executorThread{};
     std::atomic<bool> m_running{false};

@@ -90,6 +90,8 @@ void setupSaves() {
 } // namespace
 
 void setupTarzanPort(PS2Runtime& runtime) {
+    // Microprogramas de VU1 do jogo, para recompila-los: salvos uma vez na pasta de trabalho (logs).
+    if (setting("PS2X_VU1_CAPTURE", "").empty()) _putenv_s("PS2X_VU1_CAPTURE", "vu1");
     // Sem launcher (Jogar.cmd, testes): mesma qualidade padrao do launcher, 3x (1080p).
     if (setting("PS2X_GS_HW_SCALE", "").empty()) _putenv_s("PS2X_GS_HW_SCALE", "3");
     setupSaves();
