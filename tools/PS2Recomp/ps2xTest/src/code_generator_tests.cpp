@@ -1482,8 +1482,8 @@ void register_code_generator_tests()
             CodeGenerator gen({}, {});
             std::string out = gen.translateInstruction(inst);
 
-            t.IsTrue(out.find("ctx->vi[14]") != std::string::npos, "S2 VSQI base VI should come from rd");
-            t.IsTrue(out.find("ctx->vu0_vf[6]") != std::string::npos, "S2 VSQI source VF should come from rt");
+            t.IsTrue(out.find("ctx->vi[6]") != std::string::npos, "S2 VSQI base VI should come from rt");
+            t.IsTrue(out.find("ctx->vu0_vf[14]") != std::string::npos, "S2 VSQI source VF should come from rd");
             t.IsTrue(out.find("runtime->writeVu0Data") != std::string::npos, "S2 VSQI must write VU0 data memory");
             t.IsTrue(out.find("WRITE128(addr)") == std::string::npos, "S2 VSQI must not write EE RDRAM");
         });

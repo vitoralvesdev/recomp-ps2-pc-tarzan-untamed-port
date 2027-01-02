@@ -1,3 +1,46 @@
+diff --git a/ps2xRecomp/src/lib/vu_translation_helpers.cpp b/ps2xRecomp/src/lib/vu_translation_helpers.cpp
+--- a/ps2xRecomp/src/lib/vu_translation_helpers.cpp
++++ b/ps2xRecomp/src/lib/vu_translation_helpers.cpp
+@@ -792,7 +792,9 @@
+ 
+     std::string CodeGenerator::translateVU_VSQI(const Instruction &inst)
+     {
+-        uint8_t vis = inst.rd;
++        // VSQI/VSQD fs, (it): it (address) is in the ft field and fs (data) in the fs field,
++        // the opposite of VLQI/VLQD.
++        uint8_t vis = inst.rt;
+         uint8_t dest_mask = inst.vectorInfo.vectorField;
+         // VSQI stores to VU0 data memory, not EE RDRAM. Using WRITE128 wrote the
+         // quadword to guest address 0x000-0xFF0 instead, so the VU0 program that
+@@ -803,7 +805,7 @@
+                            "runtime->writeVu0Data(addr, res); "
+                            "ctx->vi[{}] = (ctx->vi[{}] + 1) & 0x3FF; }}",
+                            vis,
+-                           inst.rt,
++                           inst.rd,
+                            (dest_mask & 0x1) ? -1 : 0, (dest_mask & 0x2) ? -1 : 0,
+                            (dest_mask & 0x4) ? -1 : 0, (dest_mask & 0x8) ? -1 : 0,
+                            vis, vis);
+@@ -827,7 +829,9 @@
+ 
+     std::string CodeGenerator::translateVU_VSQD(const Instruction &inst)
+     {
+-        uint8_t vis = inst.rd;
++        // VSQI/VSQD fs, (it): it (address) is in the ft field and fs (data) in the fs field,
++        // the opposite of VLQI/VLQD.
++        uint8_t vis = inst.rt;
+         uint8_t dest_mask = inst.vectorInfo.vectorField;
+         return fmt::format("{{ ctx->vi[{}] = (ctx->vi[{}] - 1) & 0x3FF; "
+                            "uint32_t addr = ((uint32_t)(ctx->vi[{}] & 0x3FF)) << 4; "
+@@ -836,7 +840,7 @@
+                            "runtime->writeVu0Data(addr, res); }}",
+                            vis, vis,
+                            vis,
+-                           inst.rt,
++                           inst.rd,
+                            (dest_mask & 0x1) ? -1 : 0, (dest_mask & 0x2) ? -1 : 0,
+                            (dest_mask & 0x4) ? -1 : 0, (dest_mask & 0x8) ? -1 : 0);
+     }
 diff --git a/ps2xRuntime/CMakeLists.txt b/ps2xRuntime/CMakeLists.txt
 --- a/ps2xRuntime/CMakeLists.txt
 +++ b/ps2xRuntime/CMakeLists.txt
@@ -1981,3 +2024,17 @@ diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp b/ps2xRuntime/src/lib/vu/ps
      if (programEnded)
      {
          flushPipelines();
+diff --git a/ps2xTest/src/code_generator_tests.cpp b/ps2xTest/src/code_generator_tests.cpp
+--- a/ps2xTest/src/code_generator_tests.cpp
++++ b/ps2xTest/src/code_generator_tests.cpp
+@@ -1482,8 +1482,8 @@
+             CodeGenerator gen({}, {});
+             std::string out = gen.translateInstruction(inst);
+ 
+-            t.IsTrue(out.find("ctx->vi[14]") != std::string::npos, "S2 VSQI base VI should come from rd");
+-            t.IsTrue(out.find("ctx->vu0_vf[6]") != std::string::npos, "S2 VSQI source VF should come from rt");
++            t.IsTrue(out.find("ctx->vi[6]") != std::string::npos, "S2 VSQI base VI should come from rt");
++            t.IsTrue(out.find("ctx->vu0_vf[14]") != std::string::npos, "S2 VSQI source VF should come from rd");
+             t.IsTrue(out.find("runtime->writeVu0Data") != std::string::npos, "S2 VSQI must write VU0 data memory");
+             t.IsTrue(out.find("WRITE128(addr)") == std::string::npos, "S2 VSQI must not write EE RDRAM");
+         });
