@@ -323,6 +323,19 @@ public:
                              DebugUiCallback shutdownCallback,
                              void *userData);
 
+    // Port: lets the host show the picture of a GPU raster backend (a texture of the window's GL context) and pick
+    // the shape it is shown with. The provider returns false when the runtime has to upload the picture itself.
+    struct HostPicture
+    {
+        unsigned int texture = 0; // 0 = nothing to show (black)
+        int width = 0;
+        int height = 0;
+        uint64_t sequence = 0; // changes when the texture gets a new picture
+    };
+    using HostPictureProvider = std::function<bool(HostPicture &)>;
+    void setHostPictureProvider(HostPictureProvider provider) { m_hostPictureProvider = std::move(provider); }
+    void setHostDisplayAspect(float aspect) { m_hostDisplayAspect = aspect; } // 0 = shape of the picture
+
     using RecompiledFunction = void (*)(uint8_t *, R5900Context *, PS2Runtime *);
 
     enum class GuestBranchKind
@@ -542,6 +555,8 @@ private:
     DebugUiCallback m_debugUiShutdownCallback = nullptr;
     void *m_debugUiUserData = nullptr;
     bool m_debugUiInitialized = false;
+    HostPictureProvider m_hostPictureProvider;
+    float m_hostDisplayAspect = 0.0f;
 
 public:
     std::atomic<uint32_t> m_debugPc{0};

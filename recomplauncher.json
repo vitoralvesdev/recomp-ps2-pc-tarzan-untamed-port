@@ -28,9 +28,50 @@
     { "id": "saves", "label": "Open Saves Folder", "open": "saves" },
     { "id": "logs", "label": "Open Logs Folder", "open": "logs" }
   ],
+  "config": [
+    { "id": "main", "format": "ini", "file": [{ "path": "{data}/launcher/config.ini" }] }
+  ],
+  "settings": [
+    {
+      "id": "resolution",
+      "label": "Resolution",
+      "group": "Video",
+      "help": "What the game draws at.",
+      "choices": [
+        { "label": "512 x 448 (PlayStation 2)", "set": { "render_scale": "1" } },
+        { "label": "1024 x 896 (720p)", "set": { "render_scale": "2" } },
+        { "label": "1536 x 1344 (1080p)", "set": { "render_scale": "3" } },
+        { "label": "2048 x 1792 (1440p)", "set": { "render_scale": "4" } },
+        { "label": "4K (3072 x 2688)", "set": { "render_scale": "6" } }
+      ],
+      "defaults": { "render_scale": "3" }
+    },
+    {
+      "id": "window",
+      "label": "Window",
+      "group": "Video",
+      "help": "Big Picture mode is always full screen.",
+      "choices": [
+        { "label": "Windowed", "set": { "window_mode": "windowed" } },
+        { "label": "Borderless", "set": { "window_mode": "borderless" } },
+        { "label": "Full screen", "set": { "window_mode": "fullscreen" } }
+      ],
+      "defaults": { "window_mode": "windowed" }
+    },
+    {
+      "id": "widescreen",
+      "label": "Widescreen",
+      "group": "Video",
+      "choices": [
+        { "label": "16:9", "set": { "widescreen": "1" } },
+        { "label": "4:3 (original)", "set": { "widescreen": "0" } }
+      ],
+      "defaults": { "widescreen": "1" }
+    }
+  ],
   "exit_codes": { "20": "The game isn't set up yet. Set it up again with your European disc image." },
   "system": {
-    "windows": { "version": "10", "graphics": { "opengl": "3.3" } },
-    "minimum": { "os": "Windows 10 or 11, 64-bit", "gpu": "A graphics card with OpenGL 3.3", "storage": "About 1.5 GB" }
+    "windows": { "version": "10", "graphics": { "opengl": "4.6" } },
+    "minimum": { "os": "Windows 10 or 11, 64-bit", "gpu": "A graphics card with OpenGL 4.6", "storage": "About 1.5 GB" }
   }
 }
