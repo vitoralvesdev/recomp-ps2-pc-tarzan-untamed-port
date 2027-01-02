@@ -4,6 +4,7 @@
 #include "../core/iop_memory.h"
 #include "ps2x/iop/iop_host.h"
 
+#include <cstdio>
 #include <string>
 
 namespace ps2x::iop::detail
@@ -31,8 +32,30 @@ namespace ps2x::iop::detail
         switch (ordinal)
         {
         case 4: // printf
-            logString("[IOP printf] ", a0);
+        {
+            // Port: the arguments in registers are filled in (%d, %i, %u, %x, %s), so the module's errors can be read.
+            const std::string format = m_memory.readString(a0, 2048u);
+            const uint32_t args[3] = {a1, cpu.gpr[6], cpu.gpr[7]};
+            std::string text;
+            size_t used = 0u;
+            for (size_t i = 0u; i < format.size(); ++i)
+            {
+                const char kind = (format[i] == '%' && i + 1u < format.size()) ? format[i + 1u] : '\0';
+                if (used < 3u && (kind == 'd' || kind == 'i' || kind == 'u' || kind == 'x' || kind == 's'))
+                {
+                    const uint32_t value = args[used++];
+                    char number[16];
+                    std::snprintf(number, sizeof(number), kind == 'x' ? "%x" : (kind == 'u' ? "%u" : "%d"), value);
+                    text += (kind == 's') ? m_memory.readString(value, 512u) : std::string(number);
+                    ++i;
+                }
+                else
+                    text += format[i];
+            }
+            m_host.log(LogLevel::Info, "[IOP printf] " + text);
+            setV0(static_cast<uint32_t>(text.size()));
             return true;
+        }
         case 5: // getchar
         case 10:
             setV0(0xFFFFFFFFu);

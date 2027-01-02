@@ -73,6 +73,7 @@ namespace ps2x::iop::detail
         [[nodiscard]] std::span<const uint8_t> ram() const noexcept { return m_ram; }
 
         // Gera o audio do SPU2 ate o ciclo informado e devolve as interrupcoes pendentes.
+        Spu2 &spu2() { return m_spu2; }
         Spu2::Interrupts advanceSpu2(uint64_t iopCycle, std::vector<int16_t> &out);
 
         [[nodiscard]] static uint32_t physicalAddress(uint32_t address) noexcept;

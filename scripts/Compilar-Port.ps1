@@ -17,6 +17,10 @@ if ($Plano) {
     else { 'O codigo do jogo nao sera recompilado inteiro.' }
     return
 }
+$runtimeExe = Join-Path $projectRoot 'runtime\TarzanUntamedRuntime.exe'
+if (Get-Process TarzanUntamedRuntime -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $runtimeExe }) {
+    throw 'O jogo esta aberto: feche-o antes de compilar (o executavel nao pode ser substituido).'
+}
 $watch = [System.Diagnostics.Stopwatch]::StartNew()
 $cmake = Get-TarzanCMake
 $deps = Get-TarzanDepArgs $BuildDir

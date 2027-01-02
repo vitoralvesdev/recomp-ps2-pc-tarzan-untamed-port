@@ -340,7 +340,8 @@ namespace ps2x::iop::detail
             return address;
         }
 
-        uint32_t candidate = alignUp(m_heapCursor, alignment);
+        // Port: como o sysmem do console, o primeiro buraco que couber (antes a memoria liberada nunca voltava).
+        uint32_t candidate = alignUp(HeapBase, alignment);
         for (;;)
         {
             bool overlap = false;
@@ -380,7 +381,16 @@ namespace ps2x::iop::detail
 
     uint32_t IopMemory::maxFreeMemory() const
     {
-        return m_heapCursor < HeapLimit ? HeapLimit - m_heapCursor : 0u;
+        std::vector<Allocation> blocks(m_allocations.begin(), m_allocations.end());
+        std::sort(blocks.begin(), blocks.end(), [](const Allocation &a, const Allocation &b) { return a.address < b.address; });
+        uint32_t start = HeapBase, largest = 0u;
+        for (const Allocation &block : blocks)
+        {
+            if (block.address > start)
+                largest = std::max(largest, block.address - start);
+            start = std::max(start, block.address + block.size);
+        }
+        return std::max(largest, start < HeapLimit ? HeapLimit - start : 0u);
     }
 
     std::optional<IopMemory::Allocation> IopMemory::allocationContaining(uint32_t address) const

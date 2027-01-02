@@ -12,6 +12,7 @@
 #include <cstring>
 #include <filesystem>
 #include <limits>
+#include <set>
 #include <string>
 #include <system_error>
 #include <unordered_map>
@@ -594,6 +595,22 @@ namespace ps2x::iop::detail
             return &nodes[current];
         }
 
+        // Port: o SNDCDRT do Tarzan pede os bancos so pelo nome quando o jogo nao registrou as pastas de som, e o
+        // jogo so as registra quando o idioma muda; com English (o idioma inicial) nunca muda. Quem escolhe outro
+        // idioma tem as pastas registradas e nao chega aqui.
+        IsoNode *findSoundBank(const std::string &name)
+        {
+            if (name.find_first_of(":/\\") != std::string::npos)
+                return nullptr;
+            const std::string leaf = normalizedIsoComponent(name);
+            for (const char *folder : {"\\GAMEDATA\\WORLD\\SOUND\\", "\\GAMEDATA\\WORLD\\SOUND\\ENGLISH\\"})
+            {
+                if (IsoNode *node = findVirtualIsoNode(folder + leaf))
+                    return node;
+            }
+            return nullptr;
+        }
+
         bool searchFile(uint32_t resultAddress, uint32_t nameAddress)
         {
             if (resultAddress == 0u || nameAddress == 0u)
@@ -601,6 +618,10 @@ namespace ps2x::iop::detail
 
             const std::string guestPath = memory.readString(nameAddress, 1024u);
             IsoNode *node = findVirtualIsoNode(guestPath);
+            if (!node)
+                node = findSoundBank(guestPath);
+            if (searched.insert(guestPath).second)
+                host.log(LogLevel::Info, "[som] arquivo '" + guestPath + "' " + (node ? "encontrado" : "NAO encontrado"));
             if (!node)
                 return false;
 
@@ -718,6 +739,7 @@ namespace ps2x::iop::detail
         uint32_t lastError = kCdvdErrorNone;
         uint32_t streamFlag = 0u;
         uint32_t lastReadTimeout = 0u;
+        std::set<std::string> searched;
         int interruptEventFlagId = 0;
         uint64_t imageHandle = 0u;
         bool virtualIsoBuilt = false;
