@@ -222,3 +222,13 @@ Ao pausar, o SNDCDRT desliga os 16 canais de fluxo; ao voltar, religa cada um no
 - Manifesto: além de resolução, janela e widescreen, agora mostra texturas, limite de quadros, V-Sync e idioma.
 - Licença do projeto: GPL-3.0 (`LICENSE`), a mesma do PS2Recomp e do renderizador.
 - O CI não monta o pacote: o runtime precisa do disco.
+
+## Pele do Tarzan sem cor (02/01/2027) — em investigação
+
+Sintoma: nas fases, a pele do Tarzan aparece branco-acinzentada.
+
+- A textura no disco (`tz_tz_01.tsd`) é bronzeada; cabelo, tanga e corda da mesma textura saem certos.
+- A regata branca do caçador também chega à tela azulada (cerca de 33% de vermelho, 38% de verde e 44% de azul), ou seja, o desvio está na luz dos personagens.
+- `light.bin` da primeira fase tem uma luz ambiente azulada (0,30 / 0,35 / 0,42), próxima dessa proporção, e luzes amareladas que não aparecem nos personagens. A ambiente é somada no EE; as outras são calculadas na VU1.
+
+**Causa ainda não identificada e nada corrigido.** Um registro temporário em `src/host/port_setup.cpp` grava no `game.log`, a cada 5 s, as luzes da fase (`[luz-fase]`) e as que chegam a cada objeto iluminado (`[luz-obj]`). Falta uma partida com ele; o registro sai junto com a correção.
