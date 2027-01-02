@@ -1,0 +1,20 @@
+name: Windows launcher build
+
+# O runtime do jogo precisa do disco e nao e compilado aqui: so o launcher.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  launcher:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build launcher
+        run: |
+          cmake -S . -B build/ci -A x64 -DTARZAN_BUILD_LAUNCHER_ONLY=ON
+          cmake --build build/ci --config Release --target TarzanUntamedLauncher --parallel 2
