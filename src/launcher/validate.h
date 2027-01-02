@@ -21,9 +21,9 @@ struct IsoValidation {
     std::wstring summary() const;
 };
 
-// Confirms that the image is the expected NTSC-U revision before writing data:
+// Confirms that the image is the expected European (PAL) revision before writing data:
 // exact SYSTEM.CNF boot entry, VMODE, ELF header and reference SHA-256 of
-// SLUS_206.07, plus non-empty required data modules. The full ISO is not hashed.
+// SLES_503.50, plus non-empty required data modules. The full ISO is not hashed.
 bool validateIso(IsoImage& image, IsoValidation& validation);
 
 bool sha256IsoEntry(IsoImage& image, const IsoEntry& entry, std::wstring& digest,

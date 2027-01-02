@@ -642,7 +642,7 @@ std::wstring installerNameForTag(std::wstring_view tag) {
         }
     }
     if (!digit) return {};
-    return L"DisneySkateSetup-" + version + L".exe";
+    return L"TarzanUntamedSetup-" + version + L".exe";
 }
 
 namespace {

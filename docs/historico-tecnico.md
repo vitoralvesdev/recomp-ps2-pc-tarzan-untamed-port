@@ -201,3 +201,10 @@ O backend de pad do PS2Recomp (`ps2_pad.cpp`) só lia o teclado quando não havi
 - o log lista cada controle conectado (`[input] controle N: nome`).
 
 Não testado em jogo. A lógica é coberta por `tests/pc_pad_test.cpp` (raylib simulado), que o GitHub Actions roda junto com o build do launcher.
+
+## Pacote da release para o RecompLauncher (02/01/2027)
+
+- O RecompLauncher só lê o `recomplauncher.json` que vai dentro do ZIP da release. `scripts/Empacotar-Release.ps1` monta `TarzanUntamed-<versão>-windows-x64.zip` com o launcher, o manifesto, o runtime e as DLLs dele, os textos traduzidos e as licenças, e confere que o manifesto aponta para o que está no pacote.
+- Manifesto: além de resolução, janela e widescreen, agora mostra texturas, limite de quadros, V-Sync e idioma.
+- Licença do projeto: GPL-3.0 (`LICENSE`), a mesma do PS2Recomp e do renderizador trazido do port do Skate.
+- O CI não monta o pacote: o runtime precisa do disco.

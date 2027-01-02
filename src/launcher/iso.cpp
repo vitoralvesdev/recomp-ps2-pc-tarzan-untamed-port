@@ -101,7 +101,7 @@ bool IsoImage::detectSectorLayout(std::wstring& error) {
         }
     }
     error = L"Esta imagem não contém um sistema de arquivos ISO9660 reconhecido. "
-            L"Selecione um arquivo .iso da edição americana de PlayStation 2.";
+            L"Selecione um arquivo .iso da edição europeia (SLES-50350) de PlayStation 2.";
     return false;
 }
 
