@@ -68,6 +68,19 @@ target_compile_definitions(TarzanNativeGpu PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 target_include_directories(ps2EntryRunner PRIVATE "${gpu_dir}" src/host)
 target_link_libraries(ps2EntryRunner PRIVATE TarzanNativeGpu)
 
+# RetroAchievements (rcheevos v12.5.0, MIT, em vendor/rcheevos), como no port do Skate. Fora do PCH e do unity
+# build: incluem <windows.h> e nao podem mudar os lotes do codigo do jogo.
+set(rc_dir "${CMAKE_CURRENT_SOURCE_DIR}/vendor/rcheevos")
+file(GLOB rc_sources "${rc_dir}/src/*.c" "${rc_dir}/src/rapi/*.c" "${rc_dir}/src/rcheevos/*.c" "${rc_dir}/src/rhash/*.c")
+list(FILTER rc_sources EXCLUDE REGEX "/(rc_libretro|rc_client_raintegration)[.]c$")
+add_library(TarzanRcheevos STATIC ${rc_sources})
+target_include_directories(TarzanRcheevos PUBLIC "${rc_dir}/include" PRIVATE "${rc_dir}/src")
+target_compile_definitions(TarzanRcheevos PRIVATE _CRT_SECURE_NO_WARNINGS)
+set(cheevos_sources src/platform/windows/retroachievements.cpp src/host/retroachievements_overlay.cpp)
+target_sources(ps2EntryRunner PRIVATE ${cheevos_sources})
+set_source_files_properties(${cheevos_sources} TARGET_DIRECTORY ps2EntryRunner PROPERTIES SKIP_PRECOMPILE_HEADERS ON SKIP_UNITY_BUILD_INCLUSION ON)
+target_link_libraries(ps2EntryRunner PRIVATE TarzanRcheevos winhttp bcrypt)
+
 if(MSVC)
  # Otimizacao entre arquivos no runtime e no renderizador, como no port do Skate. O codigo EE recompilado fica de
  # fora para o link nao crescer demais.

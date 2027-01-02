@@ -1,3 +1,5 @@
+#include "retroachievements.h"
+#include "retroachievements_dialog.h"
 #include "app.h"
 
 #include "child_process.h"
@@ -125,6 +127,7 @@ enum Action {
     ActFps30,
     ActFps50,
     ActFps60,
+    ActRetroAchievements,
     ActUpdatesOn,
     ActUpdatesOff,
     ActCheckUpdates,
@@ -355,6 +358,8 @@ void applyGameEnvironment(const Layout& layout, const Settings& settings) {
     SetEnvironmentVariableW(L"DISNEY_TEXTURES", settings.hdTextures ? L"1" : L"0");
     SetEnvironmentVariableW(L"TARZAN_VSYNC", settings.vsync ? L"1" : L"0");
     SetEnvironmentVariableW(L"TARZAN_FPS", std::to_wstring(settings.fpsLimit).c_str());
+    // RetroAchievements: o jogo le a conta conectada pelo launcher (usuario e token).
+    SetEnvironmentVariableW(L"TARZAN_RA_CONFIG", ra::configPath().wstring().c_str());
     SetEnvironmentVariableW(L"TARZAN_SAVE_ROOT", layout.savesDir.wstring().c_str());
     // Ferramentas de desenvolvimento nunca são herdadas do ambiente do usuário.
     for (const wchar_t* name : {L"TARZAN_TRACE", L"TARZAN_PAD", L"TARZAN_VIDEOS", L"PS2X_VU1_TRACE",
@@ -1918,6 +1923,9 @@ void App::Impl::drawSettings(Gdiplus::Graphics& graphics, float left, float widt
               {{L"Manter aberto", !draft_.closeLauncherOnPlay},
                {L"Fechar launcher", draft_.closeLauncherOnPlay}},
               {ActCloseOnPlayOff, ActCloseOnPlayOn});
+        const float cheevosRow = row(L"Conquistas", L"Conta da RetroAchievements (opcional).");
+        drawButton(graphics, R(controlsX, cheevosRow + 14, controlsW, 30), L"Entrar / gerenciar conta", 1,
+                   !gameRunning_, ActRetroAchievements);
         break;
     }
     case SettingsTabFolders: {
@@ -3032,6 +3040,7 @@ void App::Impl::onAction(int action, int value) {
     case ActFps30: draft_.fpsLimit = 30; break;
     case ActFps50: draft_.fpsLimit = 50; break;
     case ActFps60: draft_.fpsLimit = 60; break;
+    case ActRetroAchievements: showRetroAchievementsDialog(hwnd_, instance_, dpi_); break;
     case ActUpdatesOn: draft_.checkUpdatesOnStart = true; break;
     case ActUpdatesOff: draft_.checkUpdatesOnStart = false; break;
     case ActSettingsTab:
