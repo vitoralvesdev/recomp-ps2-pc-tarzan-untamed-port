@@ -792,7 +792,9 @@ namespace ps2recomp
 
     std::string CodeGenerator::translateVU_VSQI(const Instruction &inst)
     {
-        uint8_t vis = inst.rd;
+        // VSQI/VSQD fs, (it): it (address) is in the ft field and fs (data) in the fs field,
+        // the opposite of VLQI/VLQD.
+        uint8_t vis = inst.rt;
         uint8_t dest_mask = inst.vectorInfo.vectorField;
         // VSQI stores to VU0 data memory, not EE RDRAM. Using WRITE128 wrote the
         // quadword to guest address 0x000-0xFF0 instead, so the VU0 program that
@@ -803,7 +805,7 @@ namespace ps2recomp
                            "runtime->writeVu0Data(addr, res); "
                            "ctx->vi[{}] = (ctx->vi[{}] + 1) & 0x3FF; }}",
                            vis,
-                           inst.rt,
+                           inst.rd,
                            (dest_mask & 0x1) ? -1 : 0, (dest_mask & 0x2) ? -1 : 0,
                            (dest_mask & 0x4) ? -1 : 0, (dest_mask & 0x8) ? -1 : 0,
                            vis, vis);
@@ -827,7 +829,9 @@ namespace ps2recomp
 
     std::string CodeGenerator::translateVU_VSQD(const Instruction &inst)
     {
-        uint8_t vis = inst.rd;
+        // VSQI/VSQD fs, (it): it (address) is in the ft field and fs (data) in the fs field,
+        // the opposite of VLQI/VLQD.
+        uint8_t vis = inst.rt;
         uint8_t dest_mask = inst.vectorInfo.vectorField;
         return fmt::format("{{ ctx->vi[{}] = (ctx->vi[{}] - 1) & 0x3FF; "
                            "uint32_t addr = ((uint32_t)(ctx->vi[{}] & 0x3FF)) << 4; "
@@ -836,7 +840,7 @@ namespace ps2recomp
                            "runtime->writeVu0Data(addr, res); }}",
                            vis, vis,
                            vis,
-                           inst.rt,
+                           inst.rd,
                            (dest_mask & 0x1) ? -1 : 0, (dest_mask & 0x2) ? -1 : 0,
                            (dest_mask & 0x4) ? -1 : 0, (dest_mask & 0x8) ? -1 : 0);
     }
