@@ -122,6 +122,7 @@ enum Action {
     ActWideOff,
     ActTexturesOriginal,
     ActTexturesHd,
+    ActOpenControls,
     ActVsyncOn,
     ActVsyncOff,
     ActFps30,
@@ -552,6 +553,7 @@ private:
     void startUpdateCheck(bool manual);
     void startDownload();
     bool openPath(const fs::path& path);
+    void showControls();
     void refreshLogEdit();
     void layoutLogEdit();
     void copyDiagnostics();
@@ -1949,6 +1951,9 @@ void App::Impl::drawSettings(Gdiplus::Graphics& graphics, float left, float widt
         pathRow(L"Saves", layout_.savesDir, ActOpenSaves);
         pathRow(L"Logs", layout_.logsDir, ActOpenLogsFolder);
         pathRow(L"Arquivo de configuração", layout_.configPath, ActNone);
+        const float controlsRow = row(L"Controles", L"Teclado e controle Xbox.");
+        drawButton(graphics, R(controlsX, controlsRow + 14, controlsW, 30), L"Ver controles", 1, true,
+                   ActOpenControls);
         std::wstring uninstallHint =
             L"Remove os dados do jogo; saves, configuração, logs e runtime são mantidos.";
         if (uninstalling_) uninstallHint = L"Aguarde a conclusão da desinstalação.";
@@ -2814,6 +2819,26 @@ void App::Impl::handleDownloadDone(std::unique_ptr<DownloadOutcome> outcome) {
     }
 }
 
+// O mapeamento e o de src/host/pc_pad.cpp.
+void App::Impl::showControls() {
+    MessageBoxW(hwnd_,
+                L"Teclado:\n"
+                L"  Direção: WASD ou setas\n"
+                L"  Analógico direito: I J K L\n"
+                L"  Cruz: Espaço ou X\n"
+                L"  Círculo: C ou Esc\n"
+                L"  Quadrado: Z\n"
+                L"  Triângulo: V\n"
+                L"  Start / Select: Enter / Tab\n"
+                L"  L1 / R1: Q / E\n"
+                L"  L2 / R2: Shift esquerdo / direito, ou 1 / 3\n"
+                L"  L3 / R3: Ctrl esquerdo / direito\n\n"
+                L"Controle Xbox: botões pela posição (A = Cruz, B = Círculo, X = Quadrado, Y = Triângulo) "
+                L"e os dois analógicos.\n"
+                L"O teclado continua valendo com um controle conectado.",
+                kWindowTitle, MB_OK | MB_ICONINFORMATION);
+}
+
 bool App::Impl::openPath(const fs::path& path) {
     const std::wstring target = path.wstring();
     // Default verb with SEE_MASK_NOASYNC (the launcher thread may return to its
@@ -3044,6 +3069,7 @@ void App::Impl::onAction(int action, int value) {
     case ActWideOff: draft_.widescreen = false; break;
     case ActTexturesOriginal: draft_.hdTextures = false; break;
     case ActTexturesHd: draft_.hdTextures = true; break;
+    case ActOpenControls: showControls(); break;
     case ActVsyncOn: draft_.vsync = true; break;
     case ActVsyncOff: draft_.vsync = false; break;
     case ActFps30: draft_.fpsLimit = 30; break;
