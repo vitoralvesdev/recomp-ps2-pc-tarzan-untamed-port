@@ -1,0 +1,15 @@
+# Offline tool: translates the VU1 microprograms captured from the user's own game into C++.
+cmake_minimum_required(VERSION 3.21)
+project(TarzanVuAot LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+get_filename_component(PORT_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+set(PS2X_DIR "${PORT_ROOT}/tools/PS2Recomp")
+add_executable(tarzan_vu_aot vu1_recomp.cpp ps2_vu1_core.cpp vu_offline_guards.cpp)
+target_include_directories(tarzan_vu_aot PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${PS2X_DIR}/ps2xRuntime/include" "${PS2X_DIR}/ps2xIOP/include")
+target_compile_definitions(tarzan_vu_aot PRIVATE _CRT_SECURE_NO_WARNINGS PS2_RUNTIME_LOGS=0)
+if(MSVC)
+    target_compile_options(tarzan_vu_aot PRIVATE /O2 /Gy)
+    target_link_options(tarzan_vu_aot PRIVATE /OPT:REF /OPT:ICF)
+endif()

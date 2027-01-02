@@ -34,6 +34,23 @@ set_property(TARGET ps2EntryRunner PROPERTY SOURCES "${runner_sources}")
 file(GLOB guest_sources CONFIGURE_DEPENDS "${TARZAN_GENERATED_DIR}/*.cpp")
 target_sources(ps2EntryRunner PRIVATE src/host/main.cpp src/host/port_setup.cpp src/host/perf_log.cpp src/platform/windows/renderer.cpp
  ${guest_sources})
+# VU1: o nucleo do recompilador do Skate (tools/vu-aot) no lugar do interpretador do upstream. Os microprogramas
+# gerados em src/generated-vu rodam como C++; os que faltam continuam interpretados.
+get_target_property(runtime_sources ps2_runtime SOURCES)
+list(FILTER runtime_sources EXCLUDE REGEX "(^|/)ps2_vu1_(core|upper|lower)[.]cpp$")
+set_property(TARGET ps2_runtime PROPERTY SOURCES "${runtime_sources}")
+set(vu_dir "${CMAKE_CURRENT_SOURCE_DIR}/tools/vu-aot")
+file(GLOB vu_generated CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/generated-vu/*.cpp")
+target_sources(ps2_runtime PRIVATE "${vu_dir}/ps2_vu1_core.cpp" ${vu_generated})
+target_include_directories(ps2_runtime PRIVATE "${vu_dir}")
+if(vu_generated)
+ target_compile_definitions(ps2EntryRunner PRIVATE TARZAN_VU_GENERATED)
+ if(MSVC)
+  set_source_files_properties(${vu_generated} TARGET_DIRECTORY ps2_runtime
+   PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:/Ob3>")
+ endif()
+endif()
+
 target_include_directories(ps2EntryRunner BEFORE PRIVATE "${TARZAN_GENERATED_DIR}")
 set_target_properties(ps2EntryRunner PROPERTIES OUTPUT_NAME TarzanUntamedRuntime
  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/runtime"
@@ -52,6 +69,10 @@ target_include_directories(ps2EntryRunner PRIVATE "${gpu_dir}" src/host)
 target_link_libraries(ps2EntryRunner PRIVATE TarzanNativeGpu)
 
 if(MSVC)
+ # Otimizacao entre arquivos no runtime e no renderizador, como no port do Skate. O codigo EE recompilado fica de
+ # fora para o link nao crescer demais.
+ set_target_properties(ps2_runtime TarzanNativeGpu PROPERTIES INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+ target_link_options(ps2EntryRunner PRIVATE "$<$<CONFIG:Release>:/LTCG>")
  target_compile_options(ps2EntryRunner PRIVATE /bigobj)
  target_link_options(ps2EntryRunner PRIVATE /STACK:8388608)
 endif()
