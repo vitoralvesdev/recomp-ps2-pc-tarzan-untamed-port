@@ -211,3 +211,7 @@ O `WaitEventFlag` com que a LIBSD espera o fim de cada envio ao SPU2 não espera
 `GAM_InitEngineState_StartProgram` liga o borrão de tela do jogo (`osrSetGlobalBlurParams(1, 256, 256, 0.5)`, `0x3f8450`), e `osrSwapBuffer` mistura a cada quadro, por cima da imagem, uma cópia reduzida de 512x512 para 256x256 e ampliada de volta (`blurDoBlur`, `0x3f7890`). Os retângulos têm os cantos em meio pixel (`XYOFFSET` + 0,5). O GS amostra o pixel n na coordenada n e o OpenGL em n + 0,5; pela conta, a cópia voltava 1,5 pixel do PS2 para cima e para a esquerda e aparecia como um segundo contorno.
 
 Agora um sprite que lê um alvo de renderização e tem as bordas em meio pixel é deslocado meio pixel, cobrindo exatamente os pixels do GS (`gs_hw_backend.cpp`). Texturas comuns e triângulos não mudam. `TARZAN_BLUR=0` desliga o borrão, para diagnóstico. **Não conferido em jogo.**
+
+## Música travada depois do pause (02/01/2027)
+
+Ao pausar, o SNDCDRT desliga os 16 canais de fluxo; ao voltar, religa cada um no ponto onde parou e conta que o início do laço continue no começo do trecho. O SPU2 emulado copiava o endereço inicial para o do laço ao ligar a voz, então o canal repetia só o final do trecho, a interrupção que pede o próximo bloco nunca chegava e a leitura do disco parava. Ligar a voz agora não muda o início do laço (como no PCSX2, `V_Voice::Start`). No teste isolado, a leitura volta depois do pause. Não ouvido em jogo.
