@@ -37,12 +37,16 @@ target_sources(ps2EntryRunner PRIVATE src/host/main.cpp src/host/port_setup.cpp 
 # VU1: o nucleo do recompilador do Skate (tools/vu-aot) no lugar do interpretador do upstream. Os microprogramas
 # gerados em src/generated-vu rodam como C++; os que faltam continuam interpretados.
 get_target_property(runtime_sources ps2_runtime SOURCES)
-list(FILTER runtime_sources EXCLUDE REGEX "(^|/)ps2_vu1_(core|upper|lower)[.]cpp$")
+# Controles: src/host/pc_pad.cpp substitui o backend de pad do upstream.
+list(FILTER runtime_sources EXCLUDE REGEX "(^|/)ps2_(vu1_core|vu1_upper|vu1_lower|pad)[.]cpp$")
 set_property(TARGET ps2_runtime PROPERTY SOURCES "${runtime_sources}")
 set(vu_dir "${CMAKE_CURRENT_SOURCE_DIR}/tools/vu-aot")
 file(GLOB vu_generated CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/generated-vu/*.cpp")
 target_sources(ps2_runtime PRIVATE "${vu_dir}/ps2_vu1_core.cpp" ${vu_generated})
 target_include_directories(ps2_runtime PRIVATE "${vu_dir}")
+target_sources(ps2_runtime PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/host/pc_pad.cpp")
+set_source_files_properties(src/host/pc_pad.cpp TARGET_DIRECTORY ps2_runtime
+ PROPERTIES SKIP_PRECOMPILE_HEADERS ON SKIP_UNITY_BUILD_INCLUSION ON)
 if(vu_generated)
  target_compile_definitions(ps2EntryRunner PRIVATE TARZAN_VU_GENERATED)
  if(MSVC)

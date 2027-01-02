@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.21)
+project(TarzanPadTest LANGUAGES CXX)
+enable_testing()
+add_executable(pc_pad_test pc_pad_test.cpp ../src/host/pc_pad.cpp)
+target_compile_features(pc_pad_test PRIVATE cxx_std_20)
+target_include_directories(pc_pad_test PRIVATE stubs ../src/host)
+add_test(NAME pc_pad COMMAND pc_pad_test)

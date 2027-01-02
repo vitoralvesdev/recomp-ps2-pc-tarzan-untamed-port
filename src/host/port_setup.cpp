@@ -1,5 +1,6 @@
 #include "port_setup.h"
 #include "language.h"
+#include "pc_pad.h"
 #include "retroachievements.h"
 
 #include "ps2_recompiled_functions.h"
@@ -11,7 +12,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <string>
 
 #ifdef TARZAN_VU_GENERATED
@@ -83,6 +86,7 @@ void cheevosFrame(uint8_t* rdram, PS2Runtime* runtime) {
 }
 
 void hostOverlay() {
+    tarzanCaptureHostPadEvents();
     TarzanCheevos::hostTick();
     TarzanCheevos::drawOverlay(GetScreenWidth(), GetScreenHeight());
 }
@@ -156,6 +160,16 @@ fs::path dataFolder(const fs::path& disc) {
     return disc.filename() == L"extracted" ? disc.parent_path().parent_path() : disc.parent_path();
 }
 
+// Controles que o Windows ve mas o raylib nao reconhece: uma linha no formato do SDL em
+// {dados}\gamecontrollerdb.txt, como no port do Skate.
+void setupGamepadMappings() {
+    std::ifstream file(dataFolder(PS2Runtime::getIoPaths().elfDirectory) / L"gamecontrollerdb.txt");
+    if (!file) return;
+    const std::string text{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+    const bool loaded = SetGamepadMappings(text.c_str()) != 0;
+    std::cout << "[input] gamecontrollerdb.txt " << (loaded ? "carregado" : "recusado") << std::endl;
+}
+
 // Saves: arquivos comuns do Windows em {dados}\saves\profile-1 (TARZAN_SAVE_ROOT), como no port do Skate.
 // Saves antigos, gravados em mc0 ao lado do executavel do disco, sao copiados uma vez.
 void setupSaves() {
@@ -218,5 +232,6 @@ void setupTarzanPort(PS2Runtime& runtime) {
     setupSaves();
     setupLanguage();
     setupWindow(runtime);
+    setupGamepadMappings();
     selectTarzanRenderer(runtime);
 }
