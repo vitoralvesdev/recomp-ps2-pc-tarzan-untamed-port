@@ -1,5 +1,6 @@
 // Based on Blackline Interactive implementation
 #include "runtime/ps2_memory.h"
+#include "runtime/ps2_mtvu.h"
 #include "runtime/ps2_profile.h"
 #include <algorithm>
 #include <array>
@@ -949,10 +950,14 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
         else if (opcode == VIF_MSKPATH3)
         {
             // VIF command docs: MSKPATH3 uses IMMEDIATE bit 15.
-            const bool wasMasked = m_path3Masked;
-            m_path3Masked = (imm & 0x8000u) != 0u;
-            if (wasMasked && !m_path3Masked)
-                flushMaskedPath3Packets();
+            const bool masked = (imm & 0x8000u) != 0u;
+            m_path3MaskedStat = masked; // o que o EE le em GIF_STAT
+            Ps2Mtvu::run([this, masked]
+                         {
+                             const bool wasMasked = m_path3Masked;
+                             m_path3Masked = masked;
+                             if (wasMasked && !m_path3Masked)
+                                 flushMaskedPath3Packets(); });
             continue;
         }
         else if (opcode == VIF_MARK)
@@ -1039,8 +1044,21 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
             {
                 const uint32_t available = sizeBytes - pos;
                 const uint32_t copyBytes = (available < mpgBytes) ? available : mpgBytes;
-                uploadMicroMemory(m_vu1Code, PS2_VU1_CODE_SIZE, destAddr, data + pos, copyBytes);
-                markVU1CodeModified();
+                if (Ps2Mtvu::deferring())
+                {
+                    Ps2Mtvu::post([this, destAddr, code = std::vector<uint8_t>(data + pos, data + pos + copyBytes)]
+                                  {
+                                      uploadMicroMemory(m_vu1Code, PS2_VU1_CODE_SIZE, destAddr, code.data(),
+                                                        static_cast<uint32_t>(code.size()));
+                                      markVU1CodeModified();
+                                  },
+                                  copyBytes);
+                }
+                else
+                {
+                    uploadMicroMemory(m_vu1Code, PS2_VU1_CODE_SIZE, destAddr, data + pos, copyBytes);
+                    markVU1CodeModified();
+                }
             }
             pos += mpgBytes;
             if (pos > sizeBytes)
@@ -1139,35 +1157,48 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
             if (m_vu1Data && totalBytes > 0 && pos + totalBytes <= sizeBytes)
             {
                 const uint8_t *srcBase = data + pos;
-                const uint32_t stmod = vif1_regs.mode & 3u;
-                const bool offsetByRow = stmod == 1u && vn == 3 && vl != 3;
-                if (cl >= wl && !maskEnable && (stmod == 0u || offsetByRow) &&
-                    unpackSequential(m_vu1Data, srcBase, writeVectorCount, bytesPerVector, vuAddr,
-                                     static_cast<uint32_t>(vl), static_cast<uint32_t>(vn), zeroExtend,
-                                     PS2_VU1_DATA_SIZE, cl, wl, offsetByRow ? vif1_regs.row : nullptr))
+                // Tudo o que o desempacotamento precisa, copiado: pode rodar depois, na thread da VU1.
+                auto unpack = [=, vuData = m_vu1Data](const uint8_t *source, VIFRegisters &regs)
                 {
-                    pos += totalBytes;
-                    if (pos > sizeBytes)
-                        break;
-                    continue;
+                    const uint32_t stmod = regs.mode & 3u;
+                    const bool offsetByRow = stmod == 1u && vn == 3 && vl != 3;
+                    if (cl >= wl && !maskEnable && (stmod == 0u || offsetByRow) &&
+                        unpackSequential(vuData, source, writeVectorCount, bytesPerVector, vuAddr,
+                                         static_cast<uint32_t>(vl), static_cast<uint32_t>(vn), zeroExtend,
+                                         PS2_VU1_DATA_SIZE, cl, wl, offsetByRow ? regs.row : nullptr))
+                        return;
+                    UnpackSpec spec;
+                    spec.vuData = vuData;
+                    spec.dataSize = PS2_VU1_DATA_SIZE;
+                    spec.srcBase = source;
+                    spec.writeVectorCount = writeVectorCount;
+                    spec.sourceVectorCount = sourceVectorCount;
+                    spec.bytesPerVector = bytesPerVector;
+                    spec.vuAddr = vuAddr;
+                    spec.cl = cl;
+                    spec.wl = wl;
+                    spec.vl = vl;
+                    spec.vn = vn;
+                    spec.components = components;
+                    spec.maskEnable = maskEnable;
+                    spec.zeroExtend = zeroExtend;
+                    spec.regs = &regs;
+                    unpackGeneral(spec);
+                };
+                // STMOD 2 acumula nos registradores de linha, que o EE pode ler: roda aqui, depois da fila.
+                if (Ps2Mtvu::deferring() && (vif1_regs.mode & 3u) != 2u)
+                {
+                    std::vector<uint8_t> source(srcBase, srcBase + totalBytes);
+                    source.resize(source.size() + 16u); // folga para a leitura do ultimo vetor
+                    Ps2Mtvu::post([unpack, source = std::move(source), regs = vif1_regs]() mutable
+                                  { unpack(source.data(), regs); },
+                                  totalBytes);
                 }
-                UnpackSpec spec;
-                spec.vuData = m_vu1Data;
-                spec.dataSize = PS2_VU1_DATA_SIZE;
-                spec.srcBase = srcBase;
-                spec.writeVectorCount = writeVectorCount;
-                spec.sourceVectorCount = sourceVectorCount;
-                spec.bytesPerVector = bytesPerVector;
-                spec.vuAddr = vuAddr;
-                spec.cl = cl;
-                spec.wl = wl;
-                spec.vl = vl;
-                spec.vn = vn;
-                spec.components = components;
-                spec.maskEnable = maskEnable;
-                spec.zeroExtend = zeroExtend;
-                spec.regs = &vif1_regs;
-                unpackGeneral(spec);
+                else
+                {
+                    Ps2Mtvu::wait();
+                    unpack(srcBase, vif1_regs);
+                }
             }
             pos += totalBytes;
 

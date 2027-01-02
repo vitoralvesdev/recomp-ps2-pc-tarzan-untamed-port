@@ -13,6 +13,15 @@
 - `src/host/`: entrada do runtime. `src/launcher/`: launcher. `src/platform/`: partes por sistema.
 - `scripts/`, `ghidra-scripts/`, `vendor/`, `docs/`, `tools/` (versionada; nada é baixado para usar as ferramentas).
 
+## Build
+
+- Compile sempre por `scripts\Compilar-Port.ps1`. O build é **incremental por conteúdo** (`scripts\Build.Incremental.psm1`): após um build bem-sucedido guarda data e hash de cada fonte em `build\carimbos.tsv` e, no seguinte, o que só mudou de data (regerado, git) não é recompilado. O link usa `/LTCG:incremental`.
+- Antes de compilar, rode `scripts\Compilar-Port.ps1 -Plano`: lista o que mudou e avisa se o código do jogo inteiro será recompilado, sem compilar nada.
+- **Evite build completo** (dezenas de minutos). Não apague `build\`, não troque o gerador do CMake nem as opções de compilação sem necessidade.
+- Mudar `ps2_runtime.h`, `ps2_runtime_macros.h` ou qualquer cabeçalho incluído por eles recompila os cerca de 10 mil arquivos do jogo. Prefira colocar o código em `.cpp` ou num cabeçalho que o código gerado não inclua.
+- Se o build for interrompido ou falhar, o registro é descartado e o build seguinte segue só as datas.
+- Rode o build em segundo plano.
+
 ## Regras
 
 1. Ghidra/JDK: sempre por `scripts\Ghidra.Common.ps1`. O ELF traz símbolos (`analysis\symbols.txt`).

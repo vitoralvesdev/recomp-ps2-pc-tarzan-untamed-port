@@ -11,7 +11,7 @@ namespace Ps2Profile {
 inline std::atomic<unsigned long long> pendingNs{0};
 inline std::atomic<unsigned long long> vif1Ns{0};
 inline std::atomic<unsigned long long> gifNs{0};
-inline std::atomic<unsigned long long> vu1Ns{0}, iopNs{0}, vu1Jobs{0}, vu1Cycles{0};
+inline std::atomic<unsigned long long> vu1Ns{0}, iopNs{0}, vu1Jobs{0}, vu1Cycles{0}, mtvuWaitNs{0};
 inline std::atomic<unsigned long long> gifBytes{0};
 inline std::atomic<unsigned long long> gsSubmits{0}, gsVertices{0};
 // Time inside the GIF path that builds and enqueues one primitive's draw batch (subset of gifNs).

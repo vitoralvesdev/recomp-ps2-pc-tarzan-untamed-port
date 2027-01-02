@@ -1,3 +1,4 @@
+#include "runtime/ps2_mtvu.h"
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -2032,6 +2033,7 @@ namespace
     {
         if (!runtime || !runtime->syncCoreSubsystems())
             return;
+        Ps2Mtvu::wait();
         auto &regs = runtime->memory().gs();
         regs.pmode = env.pmode;
         regs.smode2 = env.smode2;

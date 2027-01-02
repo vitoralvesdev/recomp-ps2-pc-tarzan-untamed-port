@@ -1,4 +1,5 @@
 #include "runtime/ps2_memory.h"
+#include "runtime/ps2_mtvu.h"
 #include "runtime/ps2_profile.h"
 #include "runtime/ps2_address.h"
 #include "runtime/gs/gs_frontend.h"
@@ -202,6 +203,15 @@ namespace
         uint32_t upper = 0;
     };
 
+    // The inverse of ps2DmacAddressToEe, for the TADR/ASR registers a chain
+    // leaves behind: a scratchpad address reads back with bit 31 set.
+    inline uint32_t dmaRegisterAddress(uint32_t address)
+    {
+        return (address >= PS2_SCRATCHPAD_BASE && address < PS2_SCRATCHPAD_BASE + PS2_SCRATCHPAD_SIZE)
+                   ? 0x80000000u | (address - PS2_SCRATCHPAD_BASE)
+                   : address;
+    }
+
     inline DmaTagView decodeDmaTag(uint64_t tag)
     {
         DmaTagView out{};
@@ -247,6 +257,7 @@ PS2Memory::PS2Memory()
 
 PS2Memory::~PS2Memory()
 {
+    Ps2Mtvu::wait();
     if (m_rdram)
     {
         delete[] m_rdram;
@@ -296,6 +307,7 @@ PS2Memory::~PS2Memory()
 
 bool PS2Memory::initialize(size_t ramSize)
 {
+    Ps2Mtvu::wait();
     auto cleanup = [this]()
     {
         delete[] m_rdram;
@@ -329,6 +341,7 @@ bool PS2Memory::initialize(size_t ramSize)
     }
     m_codeRegions.clear();
     m_path3Masked = false;
+    m_path3MaskedStat = false;
     m_path3MaskedFifo.clear();
     m_vif1PendingPath2ImageQwc = 0u;
     m_vif1PendingPath2DirectHl = false;
@@ -559,11 +572,12 @@ const uint8_t *PS2Memory::mapVuMemory(uint32_t physAddr, uint32_t size, uint32_t
     {
         return ptr;
     }
-    if (const uint8_t *ptr = mapRange(PS2_VU1_CODE_BASE, PS2_VU1_CODE_SIZE, m_vu1Code))
-    {
-        return ptr;
-    }
-    return mapRange(PS2_VU1_DATA_BASE, PS2_VU1_DATA_SIZE, m_vu1Data);
+    const uint8_t *vu1 = mapRange(PS2_VU1_CODE_BASE, PS2_VU1_CODE_SIZE, m_vu1Code);
+    if (!vu1)
+        vu1 = mapRange(PS2_VU1_DATA_BASE, PS2_VU1_DATA_SIZE, m_vu1Data);
+    if (vu1)
+        Ps2Mtvu::wait(); // o EE vai ler ou escrever a memoria da VU1
+    return vu1;
 }
 
 uint32_t PS2Memory::translateAddress(uint32_t virtualAddress)
@@ -833,10 +847,13 @@ uint64_t PS2Memory::read64(uint32_t address)
 
 __m128i PS2Memory::read128(uint32_t address)
 {
-    if (address & 15)
-    {
-        throw std::runtime_error("Unaligned 128-bit read at address: 0x" + std::to_string(address));
-    }
+    // EE LQ ignores the low 4 bits of the effective address (16-byte alignment
+    // is forced, not faulted). Sony's libc memcpy exploits this: it loads an
+    // unaligned source with LQ at src+0x00/0x10/0x20/0x30 and repairs the
+    // lanes with QFSRV. Throwing here corrupted every such copy by the
+    // misalignment (MOH:Vanguard stream-manager reload copied its BRGR blob
+    // 8 bytes late, underflowing the reload size to -1784).
+    address &= ~0xFu;
 
     const bool scratch = isScratchpad(address);
     uint32_t physAddr = translateAddress(address);
@@ -960,10 +977,13 @@ void PS2Memory::write32(uint32_t address, uint32_t value)
         {
             // CSR: bits 0..1 of the low dword are write-one-to-clear status bits.
             // Done as a single atomic RMW -- see writeCsrHalf's comment.
+            if (off == 0u && (value & 0x3u))
+                Ps2Mtvu::wait();
             writeCsrHalf(gs_regs.csr, off, value);
         }
         else if (uint64_t *reg = gsRegPtr(gs_regs, address))
         {
+            Ps2Mtvu::wait(); // troca de quadro: o desenho enfileirado tem de ter terminado
             uint64_t mask = 0xFFFFFFFFULL << (off * 8);
             uint64_t newVal = (*reg & ~mask) | ((uint64_t)value << (off * 8));
             *reg = newVal;
@@ -1019,10 +1039,13 @@ void PS2Memory::write64(uint32_t address, uint64_t value)
         {
             // CSR: bits 0..1 are write-one-to-clear status bits. Done as a single
             // atomic RMW -- see writeCsrFull's comment.
+            if (value & 0x3u)
+                Ps2Mtvu::wait();
             writeCsrFull(gs_regs.csr, value);
         }
         else if (uint64_t *reg = gsRegPtr(gs_regs, address))
         {
+            Ps2Mtvu::wait(); // troca de quadro: o desenho enfileirado tem de ter terminado
             *reg = value;
         }
         return;
@@ -1063,10 +1086,9 @@ void PS2Memory::write64(uint32_t address, uint64_t value)
 
 void PS2Memory::write128(uint32_t address, __m128i value)
 {
-    if (address & 15)
-    {
-        throw std::runtime_error("Unaligned 128-bit write at address: 0x" + std::to_string(address));
-    }
+    // EE SQ ignores the low 4 bits of the effective address — same semantics
+    // as read128 above (16-byte alignment is forced, not faulted).
+    address &= ~0xFu;
 
     const bool scratch = isScratchpad(address);
     uint32_t physAddr = translateAddress(address);
@@ -1169,10 +1191,13 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
         const uint32_t regOff = (address - PS2_GS_PRIV_REG_BASE) & ~0x7u;
         if (regOff == kGsCsrRegOffset)
         {
+            if (off == 0u && (value & 0x3u))
+                Ps2Mtvu::wait();
             writeCsrHalf(gs_regs.csr, off, value);
         }
         else if (uint64_t *reg = gsRegPtr(gs_regs, address))
         {
+            Ps2Mtvu::wait(); // troca de quadro: o desenho enfileirado tem de ter terminado
             const uint64_t mask = 0xFFFFFFFFull << (off * 8u);
             *reg = (*reg & ~mask) | (static_cast<uint64_t>(value) << (off * 8u));
         }
@@ -1228,6 +1253,7 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
         case 0x10003C10u:     // VIF1_FBRST
             if (value & 0x1u) // RST
             {
+                Ps2Mtvu::wait();
                 const bool wasPath3Masked = m_path3Masked;
                 std::memset(&vif1_regs, 0, sizeof(vif1_regs));
                 m_vif1PendingPath2ImageQwc = 0u;
@@ -1236,6 +1262,7 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                 m_vif1Stalled.clear();
                 m_vif1Carry.clear();
                 m_path3Masked = false;
+                m_path3MaskedStat = false;
                 if (wasPath3Masked)
                     flushMaskedPath3Packets();
             }
@@ -1364,7 +1391,9 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                     uint32_t asr1 = m_ioRegisters[channelBase + 0x50];
                     uint32_t asp = (chcr >> 4) & 0x3u;
                     const bool tieEnabled = (chcr & (1u << 7)) != 0u;
-                    const int kMaxChainTags = 4096;
+                    // Only bounds runaway (circular) chains: a frame's display
+                    // list can hold several thousand tags.
+                    const int kMaxChainTags = 1 << 20;
                     std::vector<uint8_t> chainBuf;
 
                     auto appendData = [&](uint32_t srcAddr, uint32_t qwCount)
@@ -1541,9 +1570,9 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                             break;
                     }
 
-                    m_ioRegisters[channelBase + 0x30] = tagAddr;
-                    m_ioRegisters[channelBase + 0x40] = asr0;
-                    m_ioRegisters[channelBase + 0x50] = asr1;
+                    m_ioRegisters[channelBase + 0x30] = dmaRegisterAddress(tagAddr);
+                    m_ioRegisters[channelBase + 0x40] = dmaRegisterAddress(asr0);
+                    m_ioRegisters[channelBase + 0x50] = dmaRegisterAddress(asr1);
                     chcr = (chcr & ~(0x3u << 4)) | ((asp & 0x3u) << 4);
                     chcr = (chcr & 0x0000FFFFu) | (lastTagUpper << 16);
                     m_ioRegisters[channelBase + 0x00] = chcr;
@@ -2012,7 +2041,8 @@ void PS2Memory::processPendingTransfers()
     m_pendingVif1Transfers.clear();
 
     if (m_gifArbiter)
-        m_gifArbiter->drain();
+        Ps2Mtvu::run([arbiter = m_gifArbiter]
+                     { arbiter->drain(); });
 
     static constexpr uint32_t GIF_CHANNEL = 0x1000A000;
     static constexpr uint32_t VIF0_CHANNEL = 0x10008000;
@@ -2097,9 +2127,16 @@ void PS2Memory::flushMaskedPath3Packets(bool drainImmediately)
 
 void PS2Memory::submitGifPacket(GifPathId pathId, const uint8_t *data, uint32_t sizeBytes, bool drainImmediately, bool path2DirectHl)
 {
-    Ps2Profile::Timer<decltype(Ps2Profile::gifNs)> gifTimer(Ps2Profile::gifNs);
     if (!data || sizeBytes < 16)
         return;
+    if (Ps2Mtvu::deferring())
+    {
+        Ps2Mtvu::post([this, pathId, drainImmediately, path2DirectHl, packet = std::vector<uint8_t>(data, data + sizeBytes)]
+                      { submitGifPacket(pathId, packet.data(), static_cast<uint32_t>(packet.size()), drainImmediately, path2DirectHl); },
+                      sizeBytes);
+        return;
+    }
+    Ps2Profile::Timer<decltype(Ps2Profile::gifNs)> gifTimer(Ps2Profile::gifNs);
 
     if (pathId == GifPathId::Path3)
     {
@@ -2156,6 +2193,7 @@ void PS2Memory::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
 
 bool PS2Memory::tryProcessNativeGifImageUploadChain(GS &gs, uint32_t tadr, uint32_t chcr)
 {
+    Ps2Mtvu::wait(); // escreve no GS por fora da fila
     static constexpr uint32_t GIF_CHANNEL = 0x1000A000u;
     static constexpr uint32_t D_STAT = 0x1000E010u;
     static constexpr uint32_t D_CTRL = 0x1000E000u;
@@ -2348,6 +2386,7 @@ bool PS2Memory::tryProcessNativeGifImageUploadChain(GS &gs, uint32_t tadr, uint3
 
 bool PS2Memory::tryProcessNativeGifPackedChain(GS &gs, uint32_t tadr, uint32_t chcr)
 {
+    Ps2Mtvu::wait(); // escreve no GS por fora da fila
     static constexpr uint32_t GIF_CHANNEL = 0x1000A000u;
     static constexpr uint32_t D_STAT = 0x1000E010u;
     static constexpr uint32_t D_CTRL = 0x1000E000u;
@@ -2523,7 +2562,7 @@ uint32_t PS2Memory::readIORegister(uint32_t address)
         // effective PATH3 mask controlled by the VIF1 MSKPATH3 command.
         stat = (stat & ~0xFu) |
                (mode & 0x1u) |
-               (m_path3Masked ? 0x2u : 0u) |
+               (m_path3MaskedStat ? 0x2u : 0u) |
                (mode & 0x4u) |
                (ctrl & 0x8u);
         return stat;

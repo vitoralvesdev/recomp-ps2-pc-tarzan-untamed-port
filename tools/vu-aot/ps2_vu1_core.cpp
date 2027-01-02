@@ -37,30 +37,33 @@ namespace
         return hash;
     }
 
-    struct Vu1ProgramCapture
+    // Salva cada imagem de microcodigo uma unica vez (PS2X_VU1_CAPTURE), para recompila-la.
+    void captureVu1Image(const uint8_t *vuCode, uint32_t codeSize, uint64_t hash)
     {
-        std::filesystem::path directory;
-        const PS2Memory *memory = nullptr;
-        uint64_t generation = ~0ull;
-        uint64_t imageHash = 0;
-        std::unordered_map<uint64_t, uint64_t> entryCalls;
-        uint64_t calls = 0;
-    };
-
-    Vu1ProgramCapture *vu1ProgramCapture()
-    {
-        static Vu1ProgramCapture *capture = []() -> Vu1ProgramCapture *
+        static const std::filesystem::path directory = []
         {
             const char *value = std::getenv("PS2X_VU1_CAPTURE");
-            if (!value || !*value)
-                return nullptr;
-            auto *result = new Vu1ProgramCapture();
-            result->directory = value;
-            std::error_code error;
-            std::filesystem::create_directories(result->directory, error);
-            return result;
+            std::filesystem::path path = value && *value ? value : "";
+            if (!path.empty())
+            {
+                std::error_code error;
+                std::filesystem::create_directories(path, error);
+            }
+            return path;
         }();
-        return capture;
+        if (directory.empty())
+            return;
+        char name[64];
+        std::snprintf(name, sizeof(name), "vu1_%016llx.bin", static_cast<unsigned long long>(hash));
+        const std::filesystem::path path = directory / name;
+        std::error_code error;
+        if (std::filesystem::exists(path, error))
+            return;
+        if (FILE *file = std::fopen(path.string().c_str(), "wb"))
+        {
+            std::fwrite(vuCode, 1, codeSize, file);
+            std::fclose(file);
+        }
     }
 
     struct Vu1ImageCacheEntry
@@ -92,11 +95,13 @@ namespace
                 return registry.recent[0].program;
             }
         }
-        const auto it = registry.programs.find(fnv1a64(vuCode, codeSize));
+        const uint64_t hash = fnv1a64(vuCode, codeSize);
+        captureVu1Image(vuCode, codeSize, hash);
+        const auto it = registry.programs.find(hash);
         Vu1ImageCacheEntry entry;
         entry.image.assign(vuCode, vuCode + codeSize);
         entry.program = it == registry.programs.end() ? nullptr : it->second;
-        constexpr size_t kRecentImages = 8u;
+        constexpr size_t kRecentImages = 32u; // o Tarzan alterna mais de 8 imagens por quadro
         if (registry.recent.size() < kRecentImages)
             registry.recent.push_back(std::move(entry));
         else
@@ -270,7 +275,7 @@ namespace
     VU1InterpreterAccess::CompiledProgram lookupCompiledVu1Program(const uint8_t *vuCode, uint32_t codeSize, const PS2Memory *memory)
     {
         Vu1CompiledRegistry &registry = vu1CompiledRegistry();
-        if (!registry.enabled || registry.programs.empty() || !memory)
+        if (!registry.enabled || !memory)
             return nullptr;
         const uint64_t generation = memory->getVU1CodeGeneration();
         if (registry.memory != memory || registry.code != vuCode || registry.generation != generation)
@@ -373,48 +378,6 @@ namespace
         }
     }
 
-    void captureVu1Program(const uint8_t *vuCode, uint32_t codeSize, const PS2Memory *memory, uint32_t pc)
-    {
-        Vu1ProgramCapture *capture = vu1ProgramCapture();
-        if (!capture || !memory)
-            return;
-        const uint64_t generation = memory->getVU1CodeGeneration();
-        if (capture->memory != memory || capture->generation != generation)
-        {
-            capture->memory = memory;
-            capture->generation = generation;
-            capture->imageHash = fnv1a64(vuCode, codeSize);
-            char name[64];
-            std::snprintf(name, sizeof(name), "vu1_%016llx.bin", static_cast<unsigned long long>(capture->imageHash));
-            const std::filesystem::path path = capture->directory / name;
-            std::error_code error;
-            if (!std::filesystem::exists(path, error))
-            {
-                if (FILE *file = std::fopen(path.string().c_str(), "wb"))
-                {
-                    std::fwrite(vuCode, 1, codeSize, file);
-                    std::fclose(file);
-                }
-            }
-        }
-        const uint64_t key = (capture->imageHash & ~0x3FFFull) ^ pc;
-        if (capture->entryCalls[key]++ == 0u)
-        {
-            if (FILE *file = std::fopen((capture->directory / "entries.txt").string().c_str(), "a"))
-            {
-                std::fprintf(file, "%016llx %04x\n", static_cast<unsigned long long>(capture->imageHash), pc);
-                std::fclose(file);
-            }
-        }
-        if (++capture->calls % 100000u == 0u)
-        {
-            if (FILE *file = std::fopen((capture->directory / "calls.txt").string().c_str(), "w"))
-            {
-                std::fprintf(file, "calls %llu entries %zu\n", static_cast<unsigned long long>(capture->calls), capture->entryCalls.size());
-                std::fclose(file);
-            }
-        }
-    }
 }
 
 void VU1Interpreter::addVfRead(InstructionUsage &usage, uint8_t reg, uint8_t lanes)
@@ -1126,7 +1089,6 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
     if (m_unit == Unit::VU1)
     {
         accounting.emplace(*this, m_cycle, maxCycles);
-        captureVu1Program(vuCode, codeSize, memory, m_state.pc);
         traceVu1Run(*this, vuCode, codeSize, vuData, dataSize, memory, maxCycles);
         if (vu1VerifyEnabled() && lookupCompiledVu1Program(vuCode, codeSize, memory))
         {

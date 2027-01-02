@@ -334,7 +334,7 @@ public:
     void drainMfifo();
     const uint8_t *getVU0Data() const { return m_vu0Data; }
 
-    bool isPath3Masked() const { return m_path3Masked; }
+    bool isPath3Masked() const { return m_path3MaskedStat; }
     void flushMaskedPath3Packets(bool drainImmediately = true);
     void emitGifPackets(GifPathId pathId, const uint8_t *data, uint32_t sizeBytes, bool drainImmediately, bool path2DirectHl);
 
@@ -412,7 +412,8 @@ public:
     uint8_t *m_vu0Data = nullptr;
     uint8_t *m_vu1Code = nullptr;
     uint8_t *m_vu1Data = nullptr;
-    bool m_path3Masked = false;
+    bool m_path3Masked = false;     // de quem processa o GIF (thread da VU1)
+    bool m_path3MaskedStat = false; // copia do EE, para GIF_STAT
     uint32_t m_vif1PendingPath2ImageQwc = 0u;
     // VIFcode com o bit i: a VIF1 para depois dele ate o jogo escrever STC em VIF1_FBRST.
     bool m_vif1IrqStall = false;

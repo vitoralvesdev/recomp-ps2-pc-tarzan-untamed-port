@@ -72,7 +72,8 @@ if(MSVC)
  # Otimizacao entre arquivos no runtime e no renderizador, como no port do Skate. O codigo EE recompilado fica de
  # fora para o link nao crescer demais.
  set_target_properties(ps2_runtime TarzanNativeGpu PROPERTIES INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
- target_link_options(ps2EntryRunner PRIVATE "$<$<CONFIG:Release>:/LTCG>")
+ # Incremental: o link so refaz a geracao de codigo das funcoes que mudaram.
+ target_link_options(ps2EntryRunner PRIVATE "$<$<CONFIG:Release>:/LTCG:incremental>")
  target_compile_options(ps2EntryRunner PRIVATE /bigobj)
  target_link_options(ps2EntryRunner PRIVATE /STACK:8388608)
 endif()
