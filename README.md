@@ -22,7 +22,18 @@ No launcher (no modelo do port do Skate, com instalação pela ISO e logs) você
 
 ## Controles
 
-Ainda não testados neste jogo.
+Teclado e controle funcionam ao mesmo tempo, como no port do Skate ([detalhes](docs/historico-tecnico.md#teclado-e-controles-02012027)). Ainda não testados em jogo.
+
+| PS2 | Xbox | Teclado |
+|---|---|---|
+| Movimento | D-pad / analógico esquerdo | WASD ou setas |
+| Analógico direito | Analógico direito | I J K L |
+| Cruz / Círculo | A / B | Espaço ou X / C ou Esc |
+| Quadrado / Triângulo | X / Y | Z / V |
+| L1 / R1 | LB / RB | Q / E |
+| L2 / R2 | LT / RT | Shift esquerdo / direito, ou 1 / 3 |
+| L3 / R3 | Clique nos analógicos | Ctrl esquerdo / direito |
+| Start / Select | Menu / View | Enter / Tab |
 
 ## Requisitos
 
@@ -38,7 +49,14 @@ Integração com o [RecompLauncher](https://recomplauncher.com) planejada, como 
 - Correções do PS2Recomp atual (cópias de memória, envio de gráficos, threads e cálculo) e menos trabalho do PC a cada troca de programa gráfico.
 - Os programas gráficos do console (VU1) capturados em jogo agora são traduzidos para código do PC, com o recompilador do port do Skate.
 - **Fase ainda não confirmada:** os 50 fps sem travamentos não foram verificados. Um medidor grava no log onde o tempo é gasto.
-- Som: o chip de áudio do console (SPU2) passou a ser emulado, com o eco (reverb). Ainda não ouvido em jogo.
+- Som: o chip de áudio do console (SPU2) passou a ser emulado, com o eco (reverb).
+- Launcher com texturas HD, guia de controles, limite de FPS, V-Sync e RetroAchievements (ainda não testados em jogo).
+- Tradução para português do Brasil, com `Ã` e `Õ` novos nas fontes (Configurações → Launcher → Idioma do jogo; ainda não testado em jogo).
+- Som mudo: os mapas de som não carregavam (o módulo de áudio não conseguia esperar suas próprias tarefas nem reaproveitar memória). Som confirmado em jogo.
+- Imagem embaçada: a redução para a tela usava uma cópia de metade da resolução. Ainda não conferido em jogo.
+- A parte de baixo da imagem não é mais cortada (o jogo PAL usa 512 linhas). Ainda não conferido em jogo.
+- Som continua sem sair no jogo. A busca de bancos pelo nome foi adicionada, mas não resolveu no teste.
+- Relógio do jogo segue o do computador (personagem acelerado) e fases destravadas de 25 para 60 fps (opções de 30, 50 e 60 no launcher). Ainda não testado em jogo.
 - O processamento dos gráficos 3D (VU1) passou para um segundo núcleo do PC.
 
 ## Como o port é feito

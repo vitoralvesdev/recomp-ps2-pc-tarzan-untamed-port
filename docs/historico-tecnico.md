@@ -87,7 +87,7 @@ Além disso, o VBlank passa a 50 Hz quando o jogo pede vídeo PAL; antes era sem
 
 - **Travamento:** num teste com o verificador ligado, o jogo caiu para 5 fps com VU1 e GPU quase ociosas. A causa não é conhecida; a próxima partida com `iop=` ajuda a separar.
 - **Som:** os módulos do disco (`LIBSD`, `SDRDRV`, `SNDCDRT`) são carregados e executados, mas o SPU2 em `ps2xIOP` só guarda registradores: não há vozes nem mixagem. Os arquivos de áudio já estavam extraídos (os 107 arquivos da ISO conferidos).
-- **Emendas no fundo dos menus:** linhas escuras entre os blocos da imagem em resolução alta, ainda não investigadas.
+- **Emendas no fundo dos menus:** linhas escuras entre os blocos da imagem em resolução alta. Os blocos são triângulos, que não tinham o limite de amostragem dos sprites; triângulos que formam um retângulo reto passaram a tê-lo (02/01/2027, falta compilar e conferir).
 
 ### Correções trazidas do port do Skate (01/01/2027, sem medição no Tarzan)
 
@@ -127,3 +127,66 @@ Um teste isolado do chip passou (vozes, laço, envelope, DMA, AutoDMA, interrup�
 ## Build incremental por conteúdo (01/01/2027)
 
 Um build levava dezenas de minutos porque o MSBuild compara datas: o recompilador do EE regravava os cerca de 10 mil arquivos do jogo e o da VU1 apagava e recriava os seus, mesmo sem mudança. `scripts/Build.Incremental.psm1` guarda data e hash de cada fonte após um build bem-sucedido e, antes do próximo, devolve a data antiga a quem não mudou de conteúdo. O link passou a `/LTCG:incremental` e os projetos compilam em paralelo. `Compilar-Port.ps1 -Plano` mostra o que mudou sem compilar. Mudar um cabeçalho que o código do jogo inclui (`ps2_runtime.h`, `ps2_runtime_macros.h` e os incluídos por eles) ainda recompila tudo, e o `-Plano` avisa.
+
+## Busca de bancos de som pelo nome (01/01/2027) — não resolveu o silêncio
+
+Sem som, com o chip iniciado e a memória de som vazia. O jogo registra as pastas de som (`SOUND` e `SOUND\<idioma>`) em `SetSoundDirectory` (0x3692d0), chamada só quando o idioma ativo muda (`CLanguageManager::SetActiveLanguageID`, 0x47d040). **Correção do diagnóstico:** o jogo também chama `SetSoundDirectory` direto na inicialização (0x35e2f4, depois de carregar `GameSnd` em 0x35e2dc) e nenhum log do jogo tem `Sound ERROR`, então esta não é a causa comprovada do silêncio. No teste isolado, sem pastas registradas, o `SNDCDRT` pede os bancos só pelo nome e não os acha. Nesse caso `iop_cdvd.cpp` procura em `SOUND` e em `SOUND\ENGLISH`. Reproduzido com os módulos do disco num teste isolado: sem a correção nenhum banco carrega; com ela, os comandos 0x1A e 0x1D respondem sucesso e os dados vão para o SPU2.
+
+## Personagem acelerado e fases a 25 fps (01/01/2027)
+
+O motor mede o tempo só por `Timer_ReadRDTSC` (0x496620), que lê o COP0 Count. No port o Count soma ciclos estimados a cada volta de laço e, nas esperas vazias, corre à frente do tempo real. A função passou a ser substituída por uma que devolve o relógio do computador a 294,912 MHz. O mesmo desvio aparece em outros ports com PS2Recomp (KillzoneRecomp).
+
+A 25 fps é escolha do jogo: `GAM_InitEngineState_Playing` grava 1 no byte 0x6b00b8 (troca de quadro a cada 2 VBlanks) em todo mapa que não seja `menu`. O byte agora é zerado a cada quadro; `TARZAN_FPS=30` mantém o original. Nada disto foi testado em jogo.
+
+## Imagem cortada embaixo e barras laterais (01/01/2027)
+
+O jogo PAL desenha 512 linhas (`sceGsSetDefDBuff`, 0x3f8828) e o renderizador mostrava só 448; o limite passou a 512. As barras laterais vêm da janela maximizada, mais larga que 16:9; em "Sem borda" a área é a tela inteira. No mapa "menu" a câmera mantém a largura e corta em cima e embaixo, para o fundo preencher 16:9 sem esticar (falta compilar). Ainda não conferido em jogo.
+
+## Launcher: ajustes trazidos do port do Skate (01/01/2027)
+
+Opção **Texturas** HD/Originais (`textures` no config.ini, `DISNEY_TEXTURES` no jogo), botão **Ver controles** em Pastas e dados e limpeza de variáveis de desenvolvimento antes de abrir o jogo. Falta compilar o launcher e testar. Limite de FPS, V-Sync, RetroAchievements e idiomas vieram depois (abaixo).
+
+## Limite de FPS, V-Sync e RetroAchievements (01/01/2027)
+
+Launcher: **Limite de FPS** 30/50/60 (`TARZAN_FPS`; o padrão é 60, com VBlank de 60 Hz por `PS2X_VBLANK_HZ`, e 50 é o ritmo PAL), **V-Sync** (`TARZAN_VSYNC`) e conta da RetroAchievements em Configurações → Launcher (`TARZAN_RA_CONFIG`). O jogo usa a rcheevos v12.5.0 (MIT, `vendor/rcheevos`), avalia as conquistas a partir do relógio do motor e desenha os avisos por cima do quadro (`g_ps2HostOverlay` em `ps2_runtime.cpp`). O conjunto de PS2 no site parece ser o jogo 22605, ainda não confirmado, e a edição europeia pode não estar vinculada a ele. Falta compilar e testar.
+
+Não feito: mods (não há mods de Tarzan).
+
+## Tradução para português (01/01/2027)
+
+Textos em `BINARY/BIG/LOC/ETF.000` + `ETF.FAT`, em blocos LZO1X (`BF_ReadBlock`, 0x475740). Cada `.etf` guarda no byte 12 a soma dos bytes das frases e dos nomes internos (`CDictionnary::CalculateCheckSum`, 0x47b670; confere nos 85 arquivos). As fontes são `font.bin` e três texturas em `FIX_DATA`; o registro de cada letra é seguido da referência da textura.
+
+`src/host/language.cpp` monta ao lado do disco uma cópia com hard links e reescreve os quatro arquivos: os arquivos trocados vão para o fim do `.000`, sem compressão, e a FAT aponta para eles. `Ã` e `Õ` são desenhados nos lugares de `Ä` e `Ö`. O módulo foi compilado e rodado sozinho: 239 frases trocadas em 17 arquivos, somas corretas e originais intactos. **Não testado no jogo**: falta ver se o motor aceita os blocos sem compressão e se frases mais longas cabem nas telas.
+
+## Imagem embaçada e lentidão crescente (01/01/2027)
+
+A imagem interna (2048x2048 com o preset 4K, limitado a 4x) era reduzida para a janela com mipmaps e filtro trilinear sempre que passava de 1,25x a altura da janela; em 1080p isso amostrava quase só o nível de metade do tamanho. Os mipmaps ficaram só para reduções acima de 2x nos dois eixos.
+
+Na partida de teste o jogo caiu de 49 para 5 fps com a VU1 a 96% quando apareceram 7 microprogramas novos em `logs\vu1`, ainda não recompilados (rodam interpretados). O build seguinte os converte em C++. A parada da janela no fim da partida não tem causa confirmada.
+
+## Som mudo: mapas de som não carregavam (01/01/2027)
+
+No jogo, o comando 29 do SNDCDRT (carregar mapa) devolvia o próprio nome e o comando 32 devolvia 0 eventos: o jogo não tinha nada para tocar. No console o tratador de um pedido RPC é uma thread; no emulador de IOP ele é uma chamada direta, e isso causava três falhas:
+
+- `DelayThread`, `WaitSema` e a DMA do SPU2 não avançavam durante o pedido, então o módulo girava esperando até o limite de instruções e abandonava o pedido;
+- `GetThreadId` devolvia 0, que os cadeados do módulo leem como "sem dono";
+- `sysmem` nunca reaproveitava memória liberada, e a carga do mapa da fase ficava presa pedindo blocos de tamanho zero.
+
+Um teste isolado que envia os pedidos do jogo, sem pausa entre eles, reproduziu os três valores do log. Com a correção os mapas `Fix`, `Menu` e `w1_1_gm` carregam e devolvem eventos. No mesmo teste, 12 de 12 eventos do menu, pedidos com parâmetros fixos (canal 0, volume padrão), geraram áudio no SPU2. Falta ouvir no jogo, onde os parâmetros vêm do próprio jogo.
+
+**Confirmado em jogo (02/01/2027):** o responsável ouviu o som numa partida com o build de 01/01.
+
+## Teclado e controles (02/01/2027)
+
+O backend de pad do PS2Recomp (`ps2_pad.cpp`) só lia o teclado quando não havia nenhum controle, não movia o analógico pelo teclado e lia apenas o primeiro aparelho enumerado. Num PC com um controle ligado, o teclado ficava mudo; um aparelho sem mapeamento na primeira posição deixava o controle bom sem resposta.
+
+`src/host/pc_pad.cpp` o substitui, no modelo do port do Skate:
+
+- teclado sempre ativo; WASD/setas também movem o analógico esquerdo e IJKL o direito;
+- toques de tecla mais curtos que o intervalo entre duas leituras do jogo são guardados;
+- zona morta radial de 18% nos analógicos;
+- diferença do Skate: como o jogo é de um jogador, todos os controles conectados valem para ele;
+- controles XInput e os que o raylib já conhece (PS3, PS4, PS5, Switch Pro, 8BitDo, Logitech, entre outros) funcionam direto. Para os demais, um `gamecontrollerdb.txt` (formato do SDL) na pasta de dados é carregado na abertura;
+- o log lista cada controle conectado (`[input] controle N: nome`).
+
+Não testado em jogo. A lógica é coberta por `tests/pc_pad_test.cpp` (raylib simulado), que o GitHub Actions roda junto com o build do launcher.

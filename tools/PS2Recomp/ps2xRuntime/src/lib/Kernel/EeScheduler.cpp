@@ -373,9 +373,13 @@ void EeScheduler::postEvent(EeEvent event)
 
 void EeScheduler::setVideoMode(uint32_t mode)
 {
-    const uint32_t period = mode == 3u ? 20000u : 16667u;
+    // Port: PS2X_VBLANK_HZ troca a taxa do modo de video (um jogo PAL a 60 Hz).
+    const char *forced = std::getenv("PS2X_VBLANK_HZ");
+    const int asked = forced ? std::atoi(forced) : 0;
+    const uint32_t hz = (asked == 50 || asked == 60) ? static_cast<uint32_t>(asked) : (mode == 3u ? 50u : 60u);
+    const uint32_t period = hz == 50u ? 20000u : 16667u;
     if (m_vblankPeriodUs.exchange(period) != period)
-        std::fprintf(stderr, "[video] modo %u: VBlank a %u Hz\n", mode, mode == 3u ? 50u : 60u);
+        std::fprintf(stderr, "[video] modo %u: VBlank a %u Hz\n", mode, hz);
 }
 
 bool EeScheduler::checkpointDue(uint32_t cycles) noexcept

@@ -1,0 +1,26 @@
+name: Windows launcher build
+
+# O runtime do jogo precisa do disco e nao e compilado aqui: so o launcher e o teste dos controles.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  launcher:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build launcher
+        run: |
+          cmake -S . -B build/ci -A x64 -DTARZAN_BUILD_LAUNCHER_ONLY=ON
+          cmake --build build/ci --config Release --target TarzanUntamedLauncher --parallel 2
+      - name: Build controller test
+        run: |
+          cmake -S tests -B build/pad-test -A x64
+          cmake --build build/pad-test --config Release
+      - name: Run controller test
+        run: ctest --test-dir build/pad-test -C Release --output-on-failure

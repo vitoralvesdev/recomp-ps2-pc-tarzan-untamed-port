@@ -17,6 +17,10 @@ std::string serialize(const Settings& settings) {
     out << "window_mode=" << (settings.windowMode == 1 ? "borderless"
                               : settings.windowMode == 2 ? "fullscreen" : "windowed") << "\r\n";
     out << "widescreen=" << (settings.widescreen ? 1 : 0) << "\r\n";
+    out << "textures=" << (settings.hdTextures ? "hd" : "original") << "\r\n";
+    out << "vsync=" << (settings.vsync ? 1 : 0) << "\r\n";
+    out << "fps_limit=" << settings.fpsLimit << "\r\n";
+    out << "language=" << settings.language << "\r\n";
     out << "check_updates=" << (settings.checkUpdatesOnStart ? 1 : 0) << "\r\n";
     out << "close_on_play=" << (settings.closeLauncherOnPlay ? 1 : 0) << "\r\n";
     return out.str();
@@ -72,6 +76,14 @@ bool Config::load(const fs::path& path, std::wstring& error) {
             settings_.windowMode = value == "borderless" ? 1 : value == "fullscreen" ? 2 : 0;
         } else if (key == "widescreen") {
             settings_.widescreen = parseBool(value, true);
+        } else if (key == "textures") {
+            settings_.hdTextures = value != "original";
+        } else if (key == "vsync") {
+            settings_.vsync = parseBool(value, true);
+        } else if (key == "language") {
+            settings_.language = value == "pt-BR" ? "pt-BR" : "";
+        } else if (key == "fps_limit") {
+            settings_.fpsLimit = value == "30" ? 30 : value == "50" ? 50 : 60;
         } else if (key == "check_updates") {
             settings_.checkUpdatesOnStart = parseBool(value, true);
         } else if (key == "close_on_play") {

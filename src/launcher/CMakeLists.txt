@@ -6,7 +6,7 @@ enable_language(RC)
 
 add_executable(TarzanUntamedLauncher WIN32
     main.cpp app.cpp ui.cpp launcher.rc
-    common.cpp config.cpp install.cpp iso.cpp json.cpp layout.cpp log.cpp package.cpp process.cpp update.cpp validate.cpp)
+    retroachievements.cpp retroachievements_dialog.cpp common.cpp config.cpp install.cpp iso.cpp json.cpp layout.cpp log.cpp package.cpp process.cpp update.cpp validate.cpp)
 target_compile_features(TarzanUntamedLauncher PRIVATE cxx_std_20)
 target_compile_definitions(TarzanUntamedLauncher PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
 if(MSVC)

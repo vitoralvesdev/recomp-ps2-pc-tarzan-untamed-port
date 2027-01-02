@@ -37,12 +37,16 @@ target_sources(ps2EntryRunner PRIVATE src/host/main.cpp src/host/port_setup.cpp 
 # VU1: o nucleo do recompilador do Skate (tools/vu-aot) no lugar do interpretador do upstream. Os microprogramas
 # gerados em src/generated-vu rodam como C++; os que faltam continuam interpretados.
 get_target_property(runtime_sources ps2_runtime SOURCES)
-list(FILTER runtime_sources EXCLUDE REGEX "(^|/)ps2_vu1_(core|upper|lower)[.]cpp$")
+# Controles: src/host/pc_pad.cpp substitui o backend de pad do upstream.
+list(FILTER runtime_sources EXCLUDE REGEX "(^|/)ps2_(vu1_core|vu1_upper|vu1_lower|pad)[.]cpp$")
 set_property(TARGET ps2_runtime PROPERTY SOURCES "${runtime_sources}")
 set(vu_dir "${CMAKE_CURRENT_SOURCE_DIR}/tools/vu-aot")
 file(GLOB vu_generated CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/generated-vu/*.cpp")
 target_sources(ps2_runtime PRIVATE "${vu_dir}/ps2_vu1_core.cpp" ${vu_generated})
 target_include_directories(ps2_runtime PRIVATE "${vu_dir}")
+target_sources(ps2_runtime PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/host/pc_pad.cpp")
+set_source_files_properties(src/host/pc_pad.cpp TARGET_DIRECTORY ps2_runtime
+ PROPERTIES SKIP_PRECOMPILE_HEADERS ON SKIP_UNITY_BUILD_INCLUSION ON)
 if(vu_generated)
  target_compile_definitions(ps2EntryRunner PRIVATE TARZAN_VU_GENERATED)
  if(MSVC)
@@ -67,6 +71,22 @@ target_link_libraries(TarzanNativeGpu PRIVATE ps2_runtime opengl32)
 target_compile_definitions(TarzanNativeGpu PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 target_include_directories(ps2EntryRunner PRIVATE "${gpu_dir}" src/host)
 target_link_libraries(ps2EntryRunner PRIVATE TarzanNativeGpu)
+
+# RetroAchievements (rcheevos v12.5.0, MIT, em vendor/rcheevos), como no port do Skate. Fora do PCH e do unity
+# build: incluem <windows.h> e nao podem mudar os lotes do codigo do jogo.
+set(rc_dir "${CMAKE_CURRENT_SOURCE_DIR}/vendor/rcheevos")
+file(GLOB rc_sources "${rc_dir}/src/*.c" "${rc_dir}/src/rapi/*.c" "${rc_dir}/src/rcheevos/*.c" "${rc_dir}/src/rhash/*.c")
+list(FILTER rc_sources EXCLUDE REGEX "/(rc_libretro|rc_client_raintegration)[.]c$")
+add_library(TarzanRcheevos STATIC ${rc_sources})
+target_include_directories(TarzanRcheevos PUBLIC "${rc_dir}/include" PRIVATE "${rc_dir}/src")
+target_compile_definitions(TarzanRcheevos PRIVATE _CRT_SECURE_NO_WARNINGS)
+set(cheevos_sources src/platform/windows/retroachievements.cpp src/host/retroachievements_overlay.cpp)
+# Traducao: so biblioteca padrao, fora do PCH e do unity build.
+target_sources(ps2EntryRunner PRIVATE src/host/language.cpp)
+set_source_files_properties(src/host/language.cpp TARGET_DIRECTORY ps2EntryRunner PROPERTIES SKIP_PRECOMPILE_HEADERS ON SKIP_UNITY_BUILD_INCLUSION ON)
+target_sources(ps2EntryRunner PRIVATE ${cheevos_sources})
+set_source_files_properties(${cheevos_sources} TARGET_DIRECTORY ps2EntryRunner PROPERTIES SKIP_PRECOMPILE_HEADERS ON SKIP_UNITY_BUILD_INCLUSION ON)
+target_link_libraries(ps2EntryRunner PRIVATE TarzanRcheevos winhttp bcrypt)
 
 if(MSVC)
  # Otimizacao entre arquivos no runtime e no renderizador, como no port do Skate. O codigo EE recompilado fica de

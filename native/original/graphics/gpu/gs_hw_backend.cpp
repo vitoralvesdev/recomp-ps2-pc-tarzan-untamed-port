@@ -2349,6 +2349,40 @@ struct GSHwBackend::Impl
                 texelUV(b.vertices[i], u, t);
                 addVertex(s, b.vertices[i], u, t, zmax);
             }
+            // Port: 2D pictures built from triangles (the menu backgrounds are a grid of tiles). At the internal scale the
+            // outer host pixels of a tile sample past its last texel and bilinear filtering wraps to the other side of
+            // the texture, which draws a line along every tile edge. Half of an upright rectangle (one horizontal and one
+            // vertical edge, on screen and in the texture) is kept inside its own texels, like a sprite.
+            if (s.prim.tme && s.linearFilter)
+            {
+                float u[3], v[3];
+                for (int i = 0; i < 3; ++i)
+                {
+                    const GSVertex &p = b.vertices[i];
+                    const float q = std::fabs(p.q) < 1e-20f ? 1e-20f : p.q;
+                    u[i] = s.prim.fst ? p.u / 16.0f : p.s / q * texW;
+                    v[i] = s.prim.fst ? p.v / 16.0f : p.t / q * texH;
+                }
+                bool horizontal = false, vertical = false;
+                for (int i = 0; i < 3; ++i)
+                {
+                    const int j = (i + 1) % 3;
+                    horizontal |= std::fabs(b.vertices[i].y - b.vertices[j].y) <= 0.125f && std::fabs(v[i] - v[j]) <= 0.125f;
+                    vertical |= std::fabs(b.vertices[i].x - b.vertices[j].x) <= 0.125f && std::fabs(u[i] - u[j]) <= 0.125f;
+                }
+                if (horizontal && vertical)
+                {
+                    const float u0 = std::min({u[0], u[1], u[2]}), u1 = std::max({u[0], u[1], u[2]});
+                    const float v0 = std::min({v[0], v[1], v[2]}), v1 = std::max({v[0], v[1], v[2]});
+                    for (size_t i = pending.size() - 3; i < pending.size(); ++i)
+                    {
+                        if (u1 - u0 > 1.0f)
+                            pending[i].cu0 = u0 + 0.5f, pending[i].cu1 = u1 - 0.5f;
+                        if (v1 - v0 > 1.0f)
+                            pending[i].cv0 = v0 + 0.5f, pending[i].cv1 = v1 - 0.5f;
+                    }
+                }
+            }
         }
         else
         {
@@ -3535,9 +3569,9 @@ PresentationFrame GSHwBackend::Present(const GSPresentationRequest &request)
             GSGL::PublishSharedTexture(d.gl(), 0u, 0u, 0u, d.presentCount, 0u, 0u, request.vsyncTick);
         return frame;
     }
-    // The host window shows the TV area of the game's own picture: the display's own lines, cut to the 448 a TV shows
+    // The host window shows the TV area of the game's own picture: the display's own lines, cut to the lines a PAL TV shows
     // (the rest falls in the overscan border).
-    constexpr uint32_t kTvLines = 448u;
+    constexpr uint32_t kTvLines = 512u; // Tarzan PAL draws 512 lines (sceGsSetDefDBuff, 0x3f8828)
 
     // Double-buffer flicker fix: when both circuits are enabled (ok1 && ok2) the
     // game is double-buffering — dispfb1 points at one buffer, dispfb2 at the other.

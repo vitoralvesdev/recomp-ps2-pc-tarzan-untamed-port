@@ -222,6 +222,8 @@ namespace ps2x::iop::detail
 
     void Spu2::keyOn(int core, uint32_t voices)
     {
+        for (uint32_t bits = voices; bits != 0u; bits &= bits - 1u)
+            ++statKeyOns;
         Core &state = m_cores[core];
         for (uint32_t i = 0; i < 24u; ++i)
         {
@@ -252,6 +254,8 @@ namespace ps2x::iop::detail
 
     bool Spu2::dma(int core, std::span<uint8_t> ram, uint32_t source, uint32_t bytes, bool toSpu)
     {
+        if (toSpu)
+            statDmaBytes += bytes;
         Core &state = m_cores[core];
         if (source >= ram.size())
             return false;

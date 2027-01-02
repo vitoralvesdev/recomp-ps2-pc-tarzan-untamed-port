@@ -1,3 +1,5 @@
+#include "retroachievements.h"
+#include "retroachievements_dialog.h"
 #include "app.h"
 
 #include "child_process.h"
@@ -118,6 +120,17 @@ enum Action {
     ActFullscreen,
     ActWideOn,
     ActWideOff,
+    ActTexturesOriginal,
+    ActTexturesHd,
+    ActOpenControls,
+    ActVsyncOn,
+    ActVsyncOff,
+    ActFps30,
+    ActFps50,
+    ActFps60,
+    ActLanguageOriginal,
+    ActLanguagePortuguese,
+    ActRetroAchievements,
     ActUpdatesOn,
     ActUpdatesOff,
     ActCheckUpdates,
@@ -344,9 +357,22 @@ void applyGameEnvironment(const Layout& layout, const Settings& settings) {
     SetEnvironmentVariableW(L"TARZAN_RENDERER", settings.gpuRenderer ? nullptr : L"software");
     SetEnvironmentVariableW(L"TARZAN_WIDESCREEN", settings.widescreen ? L"1" : L"0");
     SetEnvironmentVariableW(L"PS2X_GS_HW_SCALE", std::to_wstring(settings.renderScale).c_str());
+    // Texturas HD: o renderizador GPU filtra as texturas do jogo ao desenhar (o mesmo do port do Skate).
+    SetEnvironmentVariableW(L"DISNEY_TEXTURES", settings.hdTextures ? L"1" : L"0");
+    SetEnvironmentVariableW(L"TARZAN_VSYNC", settings.vsync ? L"1" : L"0");
+    SetEnvironmentVariableW(L"TARZAN_FPS", std::to_wstring(settings.fpsLimit).c_str());
+    // Traducao: o jogo le os textos de languages\ ao lado do launcher.
+    SetEnvironmentVariableW(L"TARZAN_IDIOMA", settings.language.empty() ? nullptr : L"pt-BR");
+    SetEnvironmentVariableW(L"TARZAN_IDIOMAS_DIR", (layout.exeDir / L"languages").wstring().c_str());
+    // RetroAchievements: o jogo le a conta conectada pelo launcher (usuario e token).
+    SetEnvironmentVariableW(L"TARZAN_RA_CONFIG", ra::configPath().wstring().c_str());
     SetEnvironmentVariableW(L"TARZAN_SAVE_ROOT", layout.savesDir.wstring().c_str());
     // Ferramentas de desenvolvimento nunca são herdadas do ambiente do usuário.
-    for (const wchar_t* name : {L"TARZAN_TRACE", L"TARZAN_PAD", L"PS2X_VU1_TRACE"}) SetEnvironmentVariableW(name, nullptr);
+    for (const wchar_t* name : {L"TARZAN_TRACE", L"TARZAN_PAD", L"TARZAN_VIDEOS", L"PS2X_VU1_TRACE",
+                                L"PS2X_VU1_CAPTURE", L"PS2X_GS_HW_VSCALE", L"DISNEY_PRESENT_DEBUG", L"GOW_GS_HW_STATS",
+                                L"GOW_GS_HW_DUMP", L"GOW_GS_HW_DUMPALL", L"GOW_GS_HW_TEXDUMP", L"GOW_GS_HW_RTDUMP"}) {
+        SetEnvironmentVariableW(name, nullptr);
+    }
 }
 
 struct ChildWindowTitle {
@@ -527,6 +553,7 @@ private:
     void startUpdateCheck(bool manual);
     void startDownload();
     bool openPath(const fs::path& path);
+    void showControls();
     void refreshLogEdit();
     void layoutLogEdit();
     void copyDiagnostics();
@@ -1788,6 +1815,9 @@ void App::Impl::drawReady(Gdiplus::Graphics& graphics, float x, float w, float h
 bool App::Impl::draftChanged() const {
     return draft_.renderScale != settings_.renderScale || draft_.gpuRenderer != settings_.gpuRenderer ||
            draft_.windowMode != settings_.windowMode || draft_.widescreen != settings_.widescreen ||
+           draft_.hdTextures != settings_.hdTextures ||
+           draft_.vsync != settings_.vsync || draft_.fpsLimit != settings_.fpsLimit ||
+           draft_.language != settings_.language ||
            draft_.checkUpdatesOnStart != settings_.checkUpdatesOnStart ||
            draft_.closeLauncherOnPlay != settings_.closeLauncherOnPlay;
 }
@@ -1880,9 +1910,20 @@ void App::Impl::drawSettings(Gdiplus::Graphics& graphics, float left, float widt
               {ActWindowed, ActBorderless, ActFullscreen});
         pills(row(L"Proporção da tela", L"16:9 mostra mais cenário dos lados; menus e HUD ficam um pouco esticados."),
               {{L"16:9", draft_.widescreen}, {L"4:3", !draft_.widescreen}}, {ActWideOn, ActWideOff});
+        pills(row(L"Texturas", L"HD deixa as texturas do jogo mais nítidas (só com o renderizador GPU)."),
+              {{L"Originais", !draft_.hdTextures}, {L"HD", draft_.hdTextures}},
+              {ActTexturesOriginal, ActTexturesHd});
+        pills(row(L"Limite de FPS", L"60 é o padrão no PC; 50 é o ritmo do disco europeu; 30 alivia a máquina."),
+              {{L"30", draft_.fpsLimit == 30}, {L"50", draft_.fpsLimit == 50}, {L"60", draft_.fpsLimit == 60}},
+              {ActFps30, ActFps50, ActFps60});
+        pills(row(L"V-Sync", L"Evita a imagem partida, sincronizando com o monitor."),
+              {{L"Ligado", draft_.vsync}, {L"Desligado", !draft_.vsync}}, {ActVsyncOn, ActVsyncOff});
         break;
     }
     case SettingsTabLauncher: {
+        pills(row(L"Idioma do jogo", L"Português substitui o inglês: escolha ENGLISH/PORTUGUÊS na primeira tela."),
+              {{L"Original", draft_.language.empty()}, {L"Português (Brasil)", !draft_.language.empty()}},
+              {ActLanguageOriginal, ActLanguagePortuguese});
         pills(row(L"Verificar atualizações", L"Consulta o GitHub ao abrir o launcher."),
               {{L"Ao abrir", draft_.checkUpdatesOnStart},
                {L"Manual", !draft_.checkUpdatesOnStart}},
@@ -1893,6 +1934,9 @@ void App::Impl::drawSettings(Gdiplus::Graphics& graphics, float left, float widt
               {{L"Manter aberto", !draft_.closeLauncherOnPlay},
                {L"Fechar launcher", draft_.closeLauncherOnPlay}},
               {ActCloseOnPlayOff, ActCloseOnPlayOn});
+        const float cheevosRow = row(L"Conquistas", L"Conta da RetroAchievements (opcional).");
+        drawButton(graphics, R(controlsX, cheevosRow + 14, controlsW, 30), L"Entrar / gerenciar conta", 1,
+                   !gameRunning_, ActRetroAchievements);
         break;
     }
     case SettingsTabFolders: {
@@ -1907,6 +1951,9 @@ void App::Impl::drawSettings(Gdiplus::Graphics& graphics, float left, float widt
         pathRow(L"Saves", layout_.savesDir, ActOpenSaves);
         pathRow(L"Logs", layout_.logsDir, ActOpenLogsFolder);
         pathRow(L"Arquivo de configuração", layout_.configPath, ActNone);
+        const float controlsRow = row(L"Controles", L"Teclado e controle Xbox.");
+        drawButton(graphics, R(controlsX, controlsRow + 14, controlsW, 30), L"Ver controles", 1, true,
+                   ActOpenControls);
         std::wstring uninstallHint =
             L"Remove os dados do jogo; saves, configuração, logs e runtime são mantidos.";
         if (uninstalling_) uninstallHint = L"Aguarde a conclusão da desinstalação.";
@@ -2772,6 +2819,26 @@ void App::Impl::handleDownloadDone(std::unique_ptr<DownloadOutcome> outcome) {
     }
 }
 
+// O mapeamento e o de src/host/pc_pad.cpp.
+void App::Impl::showControls() {
+    MessageBoxW(hwnd_,
+                L"Teclado:\n"
+                L"  Direção: WASD ou setas\n"
+                L"  Analógico direito: I J K L\n"
+                L"  Cruz: Espaço ou X\n"
+                L"  Círculo: C ou Esc\n"
+                L"  Quadrado: Z\n"
+                L"  Triângulo: V\n"
+                L"  Start / Select: Enter / Tab\n"
+                L"  L1 / R1: Q / E\n"
+                L"  L2 / R2: Shift esquerdo / direito, ou 1 / 3\n"
+                L"  L3 / R3: Ctrl esquerdo / direito\n\n"
+                L"Controle Xbox: botões pela posição (A = Cruz, B = Círculo, X = Quadrado, Y = Triângulo) "
+                L"e os dois analógicos.\n"
+                L"O teclado continua valendo com um controle conectado.",
+                kWindowTitle, MB_OK | MB_ICONINFORMATION);
+}
+
 bool App::Impl::openPath(const fs::path& path) {
     const std::wstring target = path.wstring();
     // Default verb with SEE_MASK_NOASYNC (the launcher thread may return to its
@@ -3000,6 +3067,17 @@ void App::Impl::onAction(int action, int value) {
     case ActFullscreen: draft_.windowMode = 2; break;
     case ActWideOn: draft_.widescreen = true; break;
     case ActWideOff: draft_.widescreen = false; break;
+    case ActTexturesOriginal: draft_.hdTextures = false; break;
+    case ActTexturesHd: draft_.hdTextures = true; break;
+    case ActOpenControls: showControls(); break;
+    case ActVsyncOn: draft_.vsync = true; break;
+    case ActVsyncOff: draft_.vsync = false; break;
+    case ActFps30: draft_.fpsLimit = 30; break;
+    case ActFps50: draft_.fpsLimit = 50; break;
+    case ActFps60: draft_.fpsLimit = 60; break;
+    case ActLanguageOriginal: draft_.language.clear(); break;
+    case ActLanguagePortuguese: draft_.language = "pt-BR"; break;
+    case ActRetroAchievements: showRetroAchievementsDialog(hwnd_, instance_, dpi_); break;
     case ActUpdatesOn: draft_.checkUpdatesOnStart = true; break;
     case ActUpdatesOff: draft_.checkUpdatesOnStart = false; break;
     case ActSettingsTab:

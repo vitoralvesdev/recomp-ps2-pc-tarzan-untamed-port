@@ -24,6 +24,10 @@ namespace ps2x::iop::detail
             bool dma[2] = {false, false};
         };
 
+        // Port: contadores da linha [som] do log, zerados a cada relatorio.
+        uint32_t statKeyOns = 0;
+        uint32_t statDmaBytes = 0;
+
         Spu2();
         void reset();
 
