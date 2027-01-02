@@ -118,6 +118,13 @@ enum Action {
     ActFullscreen,
     ActWideOn,
     ActWideOff,
+    ActTexturesOriginal,
+    ActTexturesHd,
+    ActVsyncOn,
+    ActVsyncOff,
+    ActFps30,
+    ActFps50,
+    ActFps60,
     ActUpdatesOn,
     ActUpdatesOff,
     ActCheckUpdates,
@@ -344,9 +351,17 @@ void applyGameEnvironment(const Layout& layout, const Settings& settings) {
     SetEnvironmentVariableW(L"TARZAN_RENDERER", settings.gpuRenderer ? nullptr : L"software");
     SetEnvironmentVariableW(L"TARZAN_WIDESCREEN", settings.widescreen ? L"1" : L"0");
     SetEnvironmentVariableW(L"PS2X_GS_HW_SCALE", std::to_wstring(settings.renderScale).c_str());
+    // Texturas HD: o renderizador GPU filtra as texturas do jogo ao desenhar (o mesmo do port do Skate).
+    SetEnvironmentVariableW(L"DISNEY_TEXTURES", settings.hdTextures ? L"1" : L"0");
+    SetEnvironmentVariableW(L"TARZAN_VSYNC", settings.vsync ? L"1" : L"0");
+    SetEnvironmentVariableW(L"TARZAN_FPS", std::to_wstring(settings.fpsLimit).c_str());
     SetEnvironmentVariableW(L"TARZAN_SAVE_ROOT", layout.savesDir.wstring().c_str());
     // Ferramentas de desenvolvimento nunca são herdadas do ambiente do usuário.
-    for (const wchar_t* name : {L"TARZAN_TRACE", L"TARZAN_PAD", L"PS2X_VU1_TRACE"}) SetEnvironmentVariableW(name, nullptr);
+    for (const wchar_t* name : {L"TARZAN_TRACE", L"TARZAN_PAD", L"TARZAN_VIDEOS", L"PS2X_VU1_TRACE",
+                                L"PS2X_VU1_CAPTURE", L"PS2X_GS_HW_VSCALE", L"DISNEY_PRESENT_DEBUG", L"GOW_GS_HW_STATS",
+                                L"GOW_GS_HW_DUMP", L"GOW_GS_HW_DUMPALL", L"GOW_GS_HW_TEXDUMP", L"GOW_GS_HW_RTDUMP"}) {
+        SetEnvironmentVariableW(name, nullptr);
+    }
 }
 
 struct ChildWindowTitle {
@@ -1788,6 +1803,8 @@ void App::Impl::drawReady(Gdiplus::Graphics& graphics, float x, float w, float h
 bool App::Impl::draftChanged() const {
     return draft_.renderScale != settings_.renderScale || draft_.gpuRenderer != settings_.gpuRenderer ||
            draft_.windowMode != settings_.windowMode || draft_.widescreen != settings_.widescreen ||
+           draft_.hdTextures != settings_.hdTextures ||
+           draft_.vsync != settings_.vsync || draft_.fpsLimit != settings_.fpsLimit ||
            draft_.checkUpdatesOnStart != settings_.checkUpdatesOnStart ||
            draft_.closeLauncherOnPlay != settings_.closeLauncherOnPlay;
 }
@@ -1880,6 +1897,14 @@ void App::Impl::drawSettings(Gdiplus::Graphics& graphics, float left, float widt
               {ActWindowed, ActBorderless, ActFullscreen});
         pills(row(L"Proporção da tela", L"16:9 mostra mais cenário dos lados; menus e HUD ficam um pouco esticados."),
               {{L"16:9", draft_.widescreen}, {L"4:3", !draft_.widescreen}}, {ActWideOn, ActWideOff});
+        pills(row(L"Texturas", L"HD deixa as texturas do jogo mais nítidas (só com o renderizador GPU)."),
+              {{L"Originais", !draft_.hdTextures}, {L"HD", draft_.hdTextures}},
+              {ActTexturesOriginal, ActTexturesHd});
+        pills(row(L"Limite de FPS", L"60 é o padrão no PC; 50 é o ritmo do disco europeu; 30 alivia a máquina."),
+              {{L"30", draft_.fpsLimit == 30}, {L"50", draft_.fpsLimit == 50}, {L"60", draft_.fpsLimit == 60}},
+              {ActFps30, ActFps50, ActFps60});
+        pills(row(L"V-Sync", L"Evita a imagem partida, sincronizando com o monitor."),
+              {{L"Ligado", draft_.vsync}, {L"Desligado", !draft_.vsync}}, {ActVsyncOn, ActVsyncOff});
         break;
     }
     case SettingsTabLauncher: {
@@ -3000,6 +3025,13 @@ void App::Impl::onAction(int action, int value) {
     case ActFullscreen: draft_.windowMode = 2; break;
     case ActWideOn: draft_.widescreen = true; break;
     case ActWideOff: draft_.widescreen = false; break;
+    case ActTexturesOriginal: draft_.hdTextures = false; break;
+    case ActTexturesHd: draft_.hdTextures = true; break;
+    case ActVsyncOn: draft_.vsync = true; break;
+    case ActVsyncOff: draft_.vsync = false; break;
+    case ActFps30: draft_.fpsLimit = 30; break;
+    case ActFps50: draft_.fpsLimit = 50; break;
+    case ActFps60: draft_.fpsLimit = 60; break;
     case ActUpdatesOn: draft_.checkUpdatesOnStart = true; break;
     case ActUpdatesOff: draft_.checkUpdatesOnStart = false; break;
     case ActSettingsTab:
