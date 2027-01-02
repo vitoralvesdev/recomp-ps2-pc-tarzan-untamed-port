@@ -4,6 +4,8 @@
 #include "ps2_runtime_macros.h"
 
 #include <algorithm>
+#include <cstdlib>
+#include <cstdio>
 #include <cassert>
 #include <cstring>
 #include <limits>
@@ -31,7 +33,23 @@ namespace
     constexpr uint32_t WEF_OR = 0x01u;
     constexpr uint32_t WEF_CLEAR = 0x10u;
     constexpr uint32_t WEF_CLEAR_ALL = 0x20u;
-    constexpr auto kVBlankPeriod = std::chrono::microseconds(16667);
+    // Port (como no port do Skate): o VBlank segue o relogio do computador, e nao os ciclos contados do EE,
+    // para o jogo receber 50/60 por segundo mesmo quando o EE recompilado nao "gasta" os ciclos a tempo.
+    // TARZAN_NATIVE_VBLANK=0 volta ao comportamento do runtime.
+    bool nativeVblank()
+    {
+        static const bool enabled = [] {
+            const char *value = std::getenv("TARZAN_NATIVE_VBLANK");
+            return !value || value[0] != '0';
+        }();
+        return enabled;
+    }
+    bool displayEvent(EeEventType type)
+    {
+        return type == EeEventType::VBlankStart || type == EeEventType::VBlankEnd;
+    }
+    // De quanto em quanto o EE e interrompido para conferir o relogio.
+    constexpr auto kDisplayPoll = std::chrono::microseconds(2000);
     constexpr auto kVBlankDuration = std::chrono::microseconds(500);
     constexpr uint64_t kAlarmTickMicroseconds = 64u;
     constexpr uint32_t kDebugPublishDispatchInterval = 4096u;
@@ -50,7 +68,6 @@ namespace
         return std::chrono::seconds(wholeSeconds) + std::chrono::nanoseconds(remainingNanoseconds);
     }
 
-    constexpr uint64_t kVBlankPeriodCycles = microsecondsToEeCycles(16667u);
     constexpr uint64_t kVBlankDurationCycles = microsecondsToEeCycles(500u);
     constexpr uint64_t kAlarmTickCycles = microsecondsToEeCycles(kAlarmTickMicroseconds);
 
@@ -146,8 +163,8 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
     main.status = EeThreadStatus::Ready;
     m_threads.emplace(main.id, std::move(main));
     m_readyQueues[0].push_back(kMainThreadId);
-    scheduleEvent(m_eeCycle + kVBlankPeriodCycles,
-                  std::chrono::steady_clock::now() + kVBlankPeriod,
+    scheduleEvent(m_eeCycle + microsecondsToEeCycles(m_vblankPeriodUs.load()),
+                  std::chrono::steady_clock::now() + std::chrono::microseconds(m_vblankPeriodUs.load()),
                   EeEvent{EeEventType::VBlankStart, 0, 0});
     publishSnapshot();
 }
@@ -354,9 +371,43 @@ void EeScheduler::postEvent(EeEvent event)
     m_eventCv.notify_one();
 }
 
+void EeScheduler::setVideoMode(uint32_t mode)
+{
+    const uint32_t period = mode == 3u ? 20000u : 16667u;
+    if (m_vblankPeriodUs.exchange(period) != period)
+        std::fprintf(stderr, "[video] modo %u: VBlank a %u Hz\n", mode, mode == 3u ? 50u : 60u);
+}
+
 bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
 {
-    accountCycles(cycles);
+    // Port: a contabilidade de timers/IOP (divisoes de 64 bits) a cada bloco pesa nos lacos do jogo;
+    // acumula e acerta em passos de ~256 ciclos.
+    m_accountCycleCarry += std::max<uint64_t>(1u, cycles);
+    const bool settle = m_accountCycleCarry >= kAccountCycleBatch;
+    if (settle)
+    {
+        accountCycles(static_cast<uint32_t>(m_accountCycleCarry));
+        m_accountCycleCarry = 0;
+    }
+    if (nativeVblank() && m_running.load(std::memory_order_relaxed))
+    {
+        static thread_local unsigned calls = 0;
+        static thread_local std::chrono::steady_clock::time_point next{};
+        if ((calls++ & 63u) == 0u)
+        {
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= next)
+            {
+                next = now + kDisplayPoll;
+                m_checkpointPending.store(true, std::memory_order_release);
+            }
+        }
+    }
+    if (!settle && !m_checkpointPending.load(std::memory_order_acquire) &&
+        !m_stopRequested.load(std::memory_order_acquire))
+    {
+        return false;
+    }
 
     if (m_checkpointPending.load(std::memory_order_acquire) ||
         m_stopRequested.load(std::memory_order_acquire))
@@ -1784,7 +1835,8 @@ void EeScheduler::processDueDeadlines()
             const auto now = std::chrono::steady_clock::now();
             for (const ScheduledEvent &item : m_deadlines)
             {
-                if (item.deadlineCycle <= m_eeCycle &&
+                if ((nativeVblank() && displayEvent(item.event.type) ? item.hostDeadline <= now
+                                                                       : item.deadlineCycle <= m_eeCycle) &&
                     (pacingDeadline == std::chrono::steady_clock::time_point{} ||
                      item.hostDeadline < pacingDeadline))
                 {
@@ -1813,7 +1865,8 @@ void EeScheduler::processDueDeadlines()
             const auto pacedNow = std::chrono::steady_clock::now();
             auto firstFuture = std::partition(m_deadlines.begin(), m_deadlines.end(),
                                               [this, pacedNow](const ScheduledEvent &item)
-                                              { return item.deadlineCycle <= m_eeCycle &&
+                                              { return ((nativeVblank() && displayEvent(item.event.type)) ||
+                                                        item.deadlineCycle <= m_eeCycle) &&
                                                        item.hostDeadline <= pacedNow; });
             due.insert(due.end(),
                        std::make_move_iterator(m_deadlines.begin()),
@@ -1847,11 +1900,15 @@ void EeScheduler::processDueDeadlines()
         {
             if (scheduled.event.type == EeEventType::VBlankStart)
             {
+                // Port: atrasado mais de um quadro, reancora em agora em vez de disparar os perdidos em fila.
+                const auto period = std::chrono::microseconds(m_vblankPeriodUs.load());
+                const auto hostNow = std::chrono::steady_clock::now();
+                const auto hostBase = hostNow - scheduled.hostDeadline > period ? hostNow : scheduled.hostDeadline;
                 scheduleEvent(scheduled.deadlineCycle + kVBlankDurationCycles,
-                              scheduled.hostDeadline + kVBlankDuration,
+                              hostBase + kVBlankDuration,
                               EeEvent{EeEventType::VBlankEnd, 0, m_vsyncTick + 1u});
-                scheduleEvent(scheduled.deadlineCycle + kVBlankPeriodCycles,
-                              scheduled.hostDeadline + kVBlankPeriod,
+                scheduleEvent(scheduled.deadlineCycle + microsecondsToEeCycles(m_vblankPeriodUs.load()),
+                              hostBase + period,
                               EeEvent{EeEventType::VBlankStart, 0, 0});
             }
             processEvent(scheduled.event);
@@ -2068,21 +2125,16 @@ void EeScheduler::scheduleEvent(uint64_t deadlineCycle,
 
 void EeScheduler::updateNextDeadline()
 {
-    if (m_deadlines.empty())
+    // Port: os eventos de video sao disparados pelo relogio (checkpointDue), nao por contagem de ciclos.
+    uint64_t next = 0u;
+    for (const ScheduledEvent &item : m_deadlines)
     {
-        m_nextDeadlineCycle.store(0u, std::memory_order_release);
-        return;
+        if (nativeVblank() && displayEvent(item.event.type))
+            continue;
+        if (next == 0u || item.deadlineCycle < next)
+            next = item.deadlineCycle;
     }
-    const auto it = std::min_element(m_deadlines.begin(), m_deadlines.end(),
-                                     [](const ScheduledEvent &left, const ScheduledEvent &right)
-                                     {
-                                         if (left.deadlineCycle != right.deadlineCycle)
-                                         {
-                                             return left.deadlineCycle < right.deadlineCycle;
-                                         }
-                                         return left.sequence < right.sequence;
-                                     });
-    m_nextDeadlineCycle.store(it->deadlineCycle, std::memory_order_release);
+    m_nextDeadlineCycle.store(next, std::memory_order_release);
 }
 
 bool EeScheduler::hasReadyAtOrAbovePriority(int priority) const
