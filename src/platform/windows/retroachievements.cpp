@@ -541,7 +541,7 @@ void initialize(uint8_t* rdram, uint8_t* scratchpad, const std::filesystem::path
 
     char clause[128]{};
     rc_client_get_user_agent_clause(client, clause, sizeof(clause));
-    g_userAgent = L"TarzanUntamedPort/0.1.0 " + toWide(clause);
+    g_userAgent = L"TarzanUntamedPort/0.10.0 " + toWide(clause);
 
     {
         std::lock_guard<std::mutex> lock(g_httpMutex);

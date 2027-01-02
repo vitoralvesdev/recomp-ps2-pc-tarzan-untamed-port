@@ -2,13 +2,13 @@
 
 // Single source of truth for the launcher version. launcher.rc uses the numeric
 // fields; the strings are shown in the UI and recorded in install-state.ini.
-#define TARZAN_LAUNCHER_VERSION_STRING L"0.1.0"
+#define TARZAN_LAUNCHER_VERSION_STRING L"0.10.0"
 #define TARZAN_LAUNCHER_VERSION_MAJOR 0
-#define TARZAN_LAUNCHER_VERSION_MINOR 1
+#define TARZAN_LAUNCHER_VERSION_MINOR 10
 #define TARZAN_LAUNCHER_VERSION_PATCH 0
 #define TARZAN_LAUNCHER_VERSION_BUILD 0
 
-#define TARZAN_LAUNCHER_VERSION_STRING_UTF8 "0.1.0"
+#define TARZAN_LAUNCHER_VERSION_STRING_UTF8 "0.10.0"
 
 // Default update source. A fork can override this in config.ini in the future;
 // for now the official repository is the only accepted origin.
