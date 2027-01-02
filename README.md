@@ -61,9 +61,10 @@ O `recomplauncher.json` já está no repositório. O jogo ainda **não** foi pub
 - Launcher com texturas HD, guia de controles, limite de FPS, V-Sync e RetroAchievements (ainda não testados em jogo).
 - Tradução para português do Brasil, com `Ã` e `Õ` novos nas fontes (Configurações → Launcher → Idioma do jogo; ainda não testado em jogo).
 - Som mudo: os mapas de som não carregavam (o módulo de áudio não conseguia esperar suas próprias tarefas nem reaproveitar memória). Som confirmado em jogo.
+- Vozes e vários efeitos mudos: os bancos de som carregavam pela metade. Conferido em jogo.
+- Contorno duplicado no personagem e nas letras: a cópia do borrão de tela do jogo voltava deslocada. Ainda não conferido em jogo.
 - Imagem embaçada: a redução para a tela usava uma cópia de metade da resolução. Ainda não conferido em jogo.
 - A parte de baixo da imagem não é mais cortada (o jogo PAL usa 512 linhas). Ainda não conferido em jogo.
-- Som continua sem sair no jogo. A busca de bancos pelo nome foi adicionada, mas não resolveu no teste.
 - Relógio do jogo segue o do computador (personagem acelerado) e fases destravadas de 25 para 60 fps (opções de 30, 50 e 60 no launcher). Ainda não testado em jogo.
 - O processamento dos gráficos 3D (VU1) passou para um segundo núcleo do PC.
 

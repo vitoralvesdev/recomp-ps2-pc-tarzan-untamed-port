@@ -52,6 +52,12 @@ namespace ps2x::iop::detail
 
         // Port: um pedido RPC roda fora das threads do IOP; estas consultas deixam o emulador esperar por ele.
         [[nodiscard]] bool hasCurrentThread() const noexcept { return m_currentThread != nullptr; }
+        // Port: um WaitEventFlag com estes bits e modo ficaria esperando?
+        [[nodiscard]] bool eventFlagPending(int id, uint32_t bits, uint32_t mode) const noexcept
+        {
+            const auto event = m_eventFlags.find(id);
+            return event != m_eventFlags.end() && !eventSatisfied(event->second, bits, mode);
+        }
         [[nodiscard]] bool semaphoreEmpty(int id) const noexcept
         {
             const auto it = m_semaphores.find(id);

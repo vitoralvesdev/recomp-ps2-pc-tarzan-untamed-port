@@ -2257,6 +2257,16 @@ struct GSHwBackend::Impl
                      c.scissor.x0, c.scissor.x1, c.scissor.y0, c.scissor.y1);
     }
 
+    // whether the texture is a picture the game drew into a colour target (the source flushPending samples directly)
+    bool readsRenderTarget(const GSTex0Reg &tex0)
+    {
+        const auto family = [](uint8_t psm) { return (psm == GS_PSM_CT16 || psm == GS_PSM_CT16S) ? 16 : (psm == GS_PSM_CT32 || psm == GS_PSM_CT24) ? 32 : 0; };
+        if (family(tex0.psm) == 0 || (tex0.tbp0 % 32u) != 0u)
+            return false;
+        const RenderTarget *t = findTarget(tex0.tbp0 / 32u);
+        return t && family(t->psm) == family(tex0.psm);
+    }
+
     void submit(const GSPrimitiveBatch &b)
     {
         const GSDrawState &s = b.state;
@@ -2398,7 +2408,22 @@ struct GSHwBackend::Impl
                 const float q0 = std::fabs(a.q) < 1e-20f ? 1e-20f : a.q, q1 = std::fabs(c.q) < 1e-20f ? 1e-20f : c.q;
                 u0 = a.s / q0 * texW; v0 = a.t / q0 * texH; u1 = c.s / q1 * texW; v1 = c.t / q1 * texH;
             }
-            const float xs[2] = {a.x, c.x}, ys[2] = {a.y, c.y};
+            float xs[2] = {a.x, c.x}, ys[2] = {a.y, c.y};
+            // The GS samples pixel n at coordinate n, GL at n + 0.5. A pass that reads the game's own picture with its
+            // edges on half pixels (Tarzan's screen blur: 512 -> 256 -> 512 with XYOFFSET + 0.5) covers exactly the GS's
+            // pixels only when moved by that half pixel. Left as it was, the blurred copy came back 1.5 pixels up and left
+            // of the picture and showed as a second outline around characters and letters.
+            if (s.prim.tme && readsRenderTarget(s.context.tex0))
+            {
+                const auto align = [](float (&p)[2], float offset)
+                {
+                    const auto half = [offset](float v) { return std::fabs(v - offset - std::floor(v - offset) - 0.5f) < 1.0f / 32.0f; };
+                    if (half(p[0]) && half(p[1]))
+                        p[0] += 0.5f, p[1] += 0.5f;
+                };
+                align(xs, s.context.xyoffset.ofx / 16.0f);
+                align(ys, s.context.xyoffset.ofy / 16.0f);
+            }
             const float us[2] = {u0, u1}, vs[2] = {v0, v1};
             // the texel coordinates of the first and last pixel centre the GS samples (pixel n is sampled at n + 0.5);
             // a sprite covering no pixel on the GS keeps its whole range
@@ -2414,8 +2439,8 @@ struct GSHwBackend::Impl
                 hi = std::max(ta, tb);
             };
             float cu0, cu1, cv0, cv1;
-            sampled(a.x - s.context.xyoffset.ofx / 16.0f, c.x - s.context.xyoffset.ofx / 16.0f, u0, u1, cu0, cu1);
-            sampled(a.y - s.context.xyoffset.ofy / 16.0f, c.y - s.context.xyoffset.ofy / 16.0f, v0, v1, cv0, cv1);
+            sampled(xs[0] - s.context.xyoffset.ofx / 16.0f, xs[1] - s.context.xyoffset.ofx / 16.0f, u0, u1, cu0, cu1);
+            sampled(ys[0] - s.context.xyoffset.ofy / 16.0f, ys[1] - s.context.xyoffset.ofy / 16.0f, v0, v1, cv0, cv1);
             // A picture drawn as strips (full-screen passes, logos, fonts) continues across each strip seam: there the clamp
             // would repeat the last sampled texel for the host pixels between the two strips' GS sample points (a step at
             // every seam). The side a sprite shares with the previous sprite of the batch, with the texture continuing

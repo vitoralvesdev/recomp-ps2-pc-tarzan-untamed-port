@@ -288,6 +288,14 @@ namespace ps2x::iop::detail
                     for (uint32_t tries = 0u; tries < 20'000u && kernel.semaphoreEmpty(id); ++tries)
                         waitInsideRpc(kIopClockHz / 10'000u);
                 }
+                else if (iequals(call.library, "thevent") && call.ordinal == 10u)
+                {
+                    // WaitEventFlag: a LIBSD espera aqui o aviso de fim do envio de amostras. Passar direto deixava o
+                    // canal ocupado e so o primeiro pedaco de cada banco de sons chegava ao chip (sem vozes).
+                    const int id = static_cast<int>(cpu.gpr[4]);
+                    for (uint32_t tries = 0u; tries < 20'000u && kernel.eventFlagPending(id, cpu.gpr[5], cpu.gpr[6]); ++tries)
+                        waitInsideRpc(kIopClockHz / 10'000u);
+                }
             }
 
             if (iequals(call.library, "thbase") || iequals(call.library, "threadman"))

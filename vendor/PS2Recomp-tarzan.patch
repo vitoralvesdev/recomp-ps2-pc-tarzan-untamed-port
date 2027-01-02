@@ -38,7 +38,7 @@ diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_em
  #include <cctype>
  #include <map>
  #include <optional>
-@@ -266,6 +268,28 @@
+@@ -266,6 +268,36 @@
              if (iequals(call.library, "loadcore") && loadcore.dispatchImport(call.ordinal, cpu))
                  return ImportDisposition::Handled;
  
@@ -62,12 +62,20 @@ diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_em
 +                    for (uint32_t tries = 0u; tries < 20'000u && kernel.semaphoreEmpty(id); ++tries)
 +                        waitInsideRpc(kIopClockHz / 10'000u);
 +                }
++                else if (iequals(call.library, "thevent") && call.ordinal == 10u)
++                {
++                    // WaitEventFlag: a LIBSD espera aqui o aviso de fim do envio de amostras. Passar direto deixava o
++                    // canal ocupado e so o primeiro pedaco de cada banco de sons chegava ao chip (sem vozes).
++                    const int id = static_cast<int>(cpu.gpr[4]);
++                    for (uint32_t tries = 0u; tries < 20'000u && kernel.eventFlagPending(id, cpu.gpr[5], cpu.gpr[6]); ++tries)
++                        waitInsideRpc(kIopClockHz / 10'000u);
++                }
 +            }
 +
              if (iequals(call.library, "thbase") || iequals(call.library, "threadman"))
              {
                  return kernel.dispatchThreadImport(call.ordinal, cpu, totalCycles)
-@@ -358,6 +382,13 @@
+@@ -358,6 +390,13 @@
              return ImportDisposition::Missing;
          }
  
@@ -81,7 +89,7 @@ diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_em
          bool step(CpuState &cpu)
          {
              if (cpu.stopped)
-@@ -402,10 +433,15 @@
+@@ -402,10 +441,15 @@
              CpuState *previous = activeCpu;
              activeCpu = &cpu;
              const uint64_t start = totalInstructions;
@@ -98,7 +106,7 @@ diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_em
                  if (!servicingDmaInterrupts && !pendingDmaInterrupts.empty())
                      servicePendingDmaInterrupts();
                  if (!servicingGuestCallbacks && !pendingGuestCallbacks.empty())
-@@ -456,6 +492,9 @@
+@@ -456,6 +500,9 @@
              }
              cpu.gpr[31] = kCallReturnSentinel;
              runCpu(cpu, budget);
@@ -108,7 +116,7 @@ diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_em
              return cpu.gpr[2];
          }
  
-@@ -553,6 +592,57 @@
+@@ -553,6 +600,57 @@
              servicingGuestCallbacks = false;
          }
  
@@ -166,7 +174,7 @@ diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_em
          void runCycles(uint64_t cycles) noexcept
          {
              try
-@@ -560,13 +650,14 @@
+@@ -560,13 +658,14 @@
                  const uint64_t target = totalCycles + cycles;
                  while (totalCycles < target)
                  {
@@ -182,7 +190,7 @@ diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_em
                          for (const auto &[irq, completionCycle] : pendingDmaInterrupts)
                              nextWake = std::min(nextWake, completionCycle);
                          if (!pendingGuestCallbacks.empty())
-@@ -701,9 +792,19 @@
+@@ -701,9 +800,19 @@
          uint32_t moduleCursor = kModuleLoadBase;
          uint64_t totalCycles = 0;
          uint64_t totalInstructions = 0;
@@ -202,7 +210,7 @@ diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_em
          bool servicingDmaInterrupts = false;
          bool servicingGuestCallbacks = false;
          uint32_t callDepth = 0u;
-@@ -750,7 +851,45 @@
+@@ -750,7 +859,45 @@
  
      RpcResult IopEmulator::handleRpc(const RpcRequest &request)
      {
@@ -252,12 +260,18 @@ diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_em
 diff --git a/ps2xIOP/src/emulator/core/iop_kernel.h b/ps2xIOP/src/emulator/core/iop_kernel.h
 --- a/ps2xIOP/src/emulator/core/iop_kernel.h
 +++ b/ps2xIOP/src/emulator/core/iop_kernel.h
-@@ -50,6 +50,14 @@
+@@ -50,6 +50,20 @@
  
          void reset();
  
 +        // Port: um pedido RPC roda fora das threads do IOP; estas consultas deixam o emulador esperar por ele.
 +        [[nodiscard]] bool hasCurrentThread() const noexcept { return m_currentThread != nullptr; }
++        // Port: um WaitEventFlag com estes bits e modo ficaria esperando?
++        [[nodiscard]] bool eventFlagPending(int id, uint32_t bits, uint32_t mode) const noexcept
++        {
++            const auto event = m_eventFlags.find(id);
++            return event != m_eventFlags.end() && !eventSatisfied(event->second, bits, mode);
++        }
 +        [[nodiscard]] bool semaphoreEmpty(int id) const noexcept
 +        {
 +            const auto it = m_semaphores.find(id);
@@ -1269,6 +1283,49 @@ diff --git a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp b/ps2xIOP/src/emulator/im
          int interruptEventFlagId = 0;
          uint64_t imageHandle = 0u;
          bool virtualIsoBuilt = false;
+diff --git a/ps2xIOP/src/emulator/imports/iop_stdio.cpp b/ps2xIOP/src/emulator/imports/iop_stdio.cpp
+--- a/ps2xIOP/src/emulator/imports/iop_stdio.cpp
++++ b/ps2xIOP/src/emulator/imports/iop_stdio.cpp
+@@ -4,6 +4,7 @@
+ #include "../core/iop_memory.h"
+ #include "ps2x/iop/iop_host.h"
+ 
++#include <cstdio>
+ #include <string>
+ 
+ namespace ps2x::iop::detail
+@@ -31,8 +32,30 @@
+         switch (ordinal)
+         {
+         case 4: // printf
+-            logString("[IOP printf] ", a0);
++        {
++            // Port: the arguments in registers are filled in (%d, %i, %u, %x, %s), so the module's errors can be read.
++            const std::string format = m_memory.readString(a0, 2048u);
++            const uint32_t args[3] = {a1, cpu.gpr[6], cpu.gpr[7]};
++            std::string text;
++            size_t used = 0u;
++            for (size_t i = 0u; i < format.size(); ++i)
++            {
++                const char kind = (format[i] == '%' && i + 1u < format.size()) ? format[i + 1u] : '\0';
++                if (used < 3u && (kind == 'd' || kind == 'i' || kind == 'u' || kind == 'x' || kind == 's'))
++                {
++                    const uint32_t value = args[used++];
++                    char number[16];
++                    std::snprintf(number, sizeof(number), kind == 'x' ? "%x" : (kind == 'u' ? "%u" : "%d"), value);
++                    text += (kind == 's') ? m_memory.readString(value, 512u) : std::string(number);
++                    ++i;
++                }
++                else
++                    text += format[i];
++            }
++            m_host.log(LogLevel::Info, "[IOP printf] " + text);
++            setV0(static_cast<uint32_t>(text.size()));
+             return true;
++        }
+         case 5: // getchar
+         case 10:
+             setV0(0xFFFFFFFFu);
 diff --git a/ps2xRecomp/src/lib/mmi_translator.cpp b/ps2xRecomp/src/lib/mmi_translator.cpp
 --- a/ps2xRecomp/src/lib/mmi_translator.cpp
 +++ b/ps2xRecomp/src/lib/mmi_translator.cpp
