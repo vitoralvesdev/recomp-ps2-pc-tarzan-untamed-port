@@ -470,7 +470,7 @@ diff --git a/ps2xIOP/src/emulator/core/iop_spu2.cpp b/ps2xIOP/src/emulator/core/
 new file mode 100644
 --- /dev/null
 +++ b/ps2xIOP/src/emulator/core/iop_spu2.cpp
-@@ -0,0 +1,643 @@
+@@ -0,0 +1,646 @@
 +#include "iop_spu2.h"
 +
 +#include <algorithm>
@@ -704,9 +704,12 @@ new file mode 100644
 +                continue;
 +            Voice &voice = state.voices[i];
 +            const uint32_t start = address(core, RegVoiceAddress + i * 12u) & ~7u;
++            // Ligar a voz nao mexe no inicio do laco (como no PCSX2): quem o define e o modulo ou a marca no bloco
++            // ADPCM. Copiar o inicio fazia a musica, retomada do meio depois do pause, repetir um pedacinho sem parar.
++            const uint32_t loop = voice.loop;
 +            voice = {};
 +            voice.next = start;
-+            voice.loop = start;
++            voice.loop = loop;
 +            voice.phase = Phase::Attack;
 +            state.endx &= ~(1u << i);
 +        }

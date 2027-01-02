@@ -231,9 +231,12 @@ namespace ps2x::iop::detail
                 continue;
             Voice &voice = state.voices[i];
             const uint32_t start = address(core, RegVoiceAddress + i * 12u) & ~7u;
+            // Ligar a voz nao mexe no inicio do laco (como no PCSX2): quem o define e o modulo ou a marca no bloco
+            // ADPCM. Copiar o inicio fazia a musica, retomada do meio depois do pause, repetir um pedacinho sem parar.
+            const uint32_t loop = voice.loop;
             voice = {};
             voice.next = start;
-            voice.loop = start;
+            voice.loop = loop;
             voice.phase = Phase::Attack;
             state.endx &= ~(1u << i);
         }

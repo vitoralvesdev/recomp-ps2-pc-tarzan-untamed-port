@@ -62,6 +62,7 @@ O `recomplauncher.json` já está no repositório. O jogo ainda **não** foi pub
 - Tradução para português do Brasil, com `Ã` e `Õ` novos nas fontes (Configurações → Launcher → Idioma do jogo; ainda não testado em jogo).
 - Som mudo: os mapas de som não carregavam (o módulo de áudio não conseguia esperar suas próprias tarefas nem reaproveitar memória). Som confirmado em jogo.
 - Vozes e vários efeitos mudos: os bancos de som carregavam pela metade. Conferido em jogo.
+- Música travada com ruído ao voltar do pause. Ainda não conferido em jogo.
 - Contorno duplicado no personagem e nas letras: a cópia do borrão de tela do jogo voltava deslocada. Ainda não conferido em jogo.
 - Imagem embaçada: a redução para a tela usava uma cópia de metade da resolução. Ainda não conferido em jogo.
 - A parte de baixo da imagem não é mais cortada (o jogo PAL usa 512 linhas). Ainda não conferido em jogo.
