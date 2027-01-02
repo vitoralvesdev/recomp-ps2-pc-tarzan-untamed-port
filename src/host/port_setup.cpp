@@ -70,6 +70,11 @@ void widescreenFrustum(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
 // troca de quadro a cada 2 VBlanks.
 constexpr uint32_t kFrameLock = 0x6b00b8u;
 
+// Borrao de tela do proprio jogo: GAM_InitEngineState_StartProgram liga osrSetGlobalBlurParams(1, 256, 256, 0.5) e
+// osrSwapBuffer, com o byte 0x6b05d8 ligado, mistura sobre cada quadro uma copia dele reduzida a 256x256.
+// TARZAN_BLUR=0 desliga (diagnostico da imagem duplicada).
+constexpr uint32_t kGlobalBlur = 0x6b05d8u;
+
 // RetroAchievements: o relogio do motor roda na thread do jogo todo quadro, entao avalia as conquistas daqui,
 // no maximo uma vez a cada 20 ms (um vblank PAL).
 void cheevosFrame(uint8_t* rdram, PS2Runtime* runtime) {
@@ -121,6 +126,8 @@ void hostTimer(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
     cheevosFrame(rdram, runtime);
     static const bool half = setting("TARZAN_FPS", "60") == "30";
     rdram[kFrameLock] = half ? 1 : 0;
+    static const bool noBlur = setting("TARZAN_BLUR", "1") == "0";
+    if (noBlur) rdram[kGlobalBlur] = 0;
     using Ticks = std::chrono::duration<int64_t, std::ratio<1, 294912000>>;
     const int64_t now = std::chrono::duration_cast<Ticks>(std::chrono::steady_clock::now().time_since_epoch()).count();
     std::memcpy(rdram + (GPR_U32(ctx, 4) & 0x01FFFFFFu), &now, sizeof(now));

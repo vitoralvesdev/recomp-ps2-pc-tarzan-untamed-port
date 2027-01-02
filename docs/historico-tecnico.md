@@ -205,3 +205,9 @@ Não testado em jogo. A lógica é coberta por `tests/pc_pad_test.cpp` (raylib s
 ## Bancos de som carregados pela metade (02/01/2027)
 
 O `WaitEventFlag` com que a LIBSD espera o fim de cada envio ao SPU2 não esperava quando chamado dentro de um pedido RPC. O canal seguia ocupado e, em cada mapa, só o primeiro pedaço do banco chegava à memória de som; o banco do idioma (`MAPS.LM1`) não chegava. No teste isolado, os sons audíveis de `w1_1_gm` passaram de 35 para 184 dos 207, incluindo os 16 do banco em inglês. Os demais são tocados pelo módulo com pitch ou volume zero, ou não ligam voz; não investigado. No jogo, o responsável confirmou que o som saiu (02/01/2027).
+
+## Imagem duplicada no personagem e nas letras (02/01/2027)
+
+`GAM_InitEngineState_StartProgram` liga o borrão de tela do jogo (`osrSetGlobalBlurParams(1, 256, 256, 0.5)`, `0x3f8450`), e `osrSwapBuffer` mistura a cada quadro, por cima da imagem, uma cópia reduzida de 512x512 para 256x256 e ampliada de volta (`blurDoBlur`, `0x3f7890`). Os retângulos têm os cantos em meio pixel (`XYOFFSET` + 0,5). O GS amostra o pixel n na coordenada n e o OpenGL em n + 0,5; pela conta, a cópia voltava 1,5 pixel do PS2 para cima e para a esquerda e aparecia como um segundo contorno.
+
+Agora um sprite que lê um alvo de renderização e tem as bordas em meio pixel é deslocado meio pixel, cobrindo exatamente os pixels do GS (`gs_hw_backend.cpp`). Texturas comuns e triângulos não mudam. `TARZAN_BLUR=0` desliga o borrão, para diagnóstico. **Não conferido em jogo.**
