@@ -13,6 +13,7 @@ struct Settings {
     bool hdTextures = true; // DISNEY_TEXTURES: filtro HD nas texturas do jogo (so no renderizador GPU)
     bool vsync = true;  // TARZAN_VSYNC
     int fpsLimit = 60;  // TARZAN_FPS: 30, 50 (ritmo do disco PAL) ou 60
+    std::string language; // TARZAN_IDIOMA: vazio (textos do disco) ou "pt-BR"
     bool checkUpdatesOnStart = true;
     bool closeLauncherOnPlay = false; // fecha o launcher depois que o jogo abre
 };
