@@ -102,6 +102,8 @@ bool uninstallGame(const Layout& layout, std::wstring& error) {
     }
     std::error_code ec;
     fs::remove(layout.installStatePath(), ec);
+    // Copia traduzida do disco (atalhos para os arquivos do jogo), criada ao jogar em outro idioma.
+    fs::remove_all(layout.gameDir.parent_path() / (layout.gameDir.filename().wstring() + L"-pt-BR"), ec);
     fs::remove_all(layout.gameDir, ec);
     if (ec) {
         error = L"Não foi possível apagar " + layout.gameDir.wstring();

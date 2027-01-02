@@ -127,6 +127,8 @@ enum Action {
     ActFps30,
     ActFps50,
     ActFps60,
+    ActLanguageOriginal,
+    ActLanguagePortuguese,
     ActRetroAchievements,
     ActUpdatesOn,
     ActUpdatesOff,
@@ -358,6 +360,9 @@ void applyGameEnvironment(const Layout& layout, const Settings& settings) {
     SetEnvironmentVariableW(L"DISNEY_TEXTURES", settings.hdTextures ? L"1" : L"0");
     SetEnvironmentVariableW(L"TARZAN_VSYNC", settings.vsync ? L"1" : L"0");
     SetEnvironmentVariableW(L"TARZAN_FPS", std::to_wstring(settings.fpsLimit).c_str());
+    // Traducao: o jogo le os textos de languages\ ao lado do launcher.
+    SetEnvironmentVariableW(L"TARZAN_IDIOMA", settings.language.empty() ? nullptr : L"pt-BR");
+    SetEnvironmentVariableW(L"TARZAN_IDIOMAS_DIR", (layout.exeDir / L"languages").wstring().c_str());
     // RetroAchievements: o jogo le a conta conectada pelo launcher (usuario e token).
     SetEnvironmentVariableW(L"TARZAN_RA_CONFIG", ra::configPath().wstring().c_str());
     SetEnvironmentVariableW(L"TARZAN_SAVE_ROOT", layout.savesDir.wstring().c_str());
@@ -1810,6 +1815,7 @@ bool App::Impl::draftChanged() const {
            draft_.windowMode != settings_.windowMode || draft_.widescreen != settings_.widescreen ||
            draft_.hdTextures != settings_.hdTextures ||
            draft_.vsync != settings_.vsync || draft_.fpsLimit != settings_.fpsLimit ||
+           draft_.language != settings_.language ||
            draft_.checkUpdatesOnStart != settings_.checkUpdatesOnStart ||
            draft_.closeLauncherOnPlay != settings_.closeLauncherOnPlay;
 }
@@ -1913,6 +1919,9 @@ void App::Impl::drawSettings(Gdiplus::Graphics& graphics, float left, float widt
         break;
     }
     case SettingsTabLauncher: {
+        pills(row(L"Idioma do jogo", L"Português substitui o inglês: escolha ENGLISH/PORTUGUÊS na primeira tela."),
+              {{L"Original", draft_.language.empty()}, {L"Português (Brasil)", !draft_.language.empty()}},
+              {ActLanguageOriginal, ActLanguagePortuguese});
         pills(row(L"Verificar atualizações", L"Consulta o GitHub ao abrir o launcher."),
               {{L"Ao abrir", draft_.checkUpdatesOnStart},
                {L"Manual", !draft_.checkUpdatesOnStart}},
@@ -3040,6 +3049,8 @@ void App::Impl::onAction(int action, int value) {
     case ActFps30: draft_.fpsLimit = 30; break;
     case ActFps50: draft_.fpsLimit = 50; break;
     case ActFps60: draft_.fpsLimit = 60; break;
+    case ActLanguageOriginal: draft_.language.clear(); break;
+    case ActLanguagePortuguese: draft_.language = "pt-BR"; break;
     case ActRetroAchievements: showRetroAchievementsDialog(hwnd_, instance_, dpi_); break;
     case ActUpdatesOn: draft_.checkUpdatesOnStart = true; break;
     case ActUpdatesOff: draft_.checkUpdatesOnStart = false; break;

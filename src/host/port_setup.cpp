@@ -1,4 +1,5 @@
 #include "port_setup.h"
+#include "language.h"
 #include "retroachievements.h"
 
 #include "ps2_recompiled_functions.h"
@@ -179,6 +180,26 @@ void setupSaves() {
     std::wcout << L"[saves] " << PS2Runtime::getIoPaths().mcRoot.wstring() << std::endl;
 }
 
+// Traducao (launcher -> Idioma do jogo): o jogo passa a ler uma copia da pasta do disco com os textos trocados.
+void setupLanguage() {
+    const std::string code = setting("TARZAN_IDIOMA", "");
+    if (code.empty() || code.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-") != std::string::npos)
+        return;
+    const wchar_t* chosen = _wgetenv(L"TARZAN_IDIOMAS_DIR");
+    const fs::path folder = chosen && *chosen ? fs::path(chosen) : fs::path(L"languages");
+    PS2Runtime::IoPaths paths = PS2Runtime::getIoPaths();
+    const fs::path disc = paths.elfDirectory;
+    const fs::path output = disc.parent_path() / (disc.filename().wstring() + L"-" + fs::path(code).wstring());
+    std::string error;
+    if (!buildTarzanLanguageDisc(disc, folder / L"texts" / (code + ".tsv"), output, error)) {
+        std::cerr << "[idioma] " << code << " nao aplicado: " << error << std::endl;
+        return;
+    }
+    paths.cdRoot = output;
+    PS2Runtime::setIoPaths(paths);
+    std::cout << "[idioma] " << code << std::endl;
+}
+
 } // namespace
 
 void setupTarzanPort(PS2Runtime& runtime) {
@@ -195,6 +216,7 @@ void setupTarzanPort(PS2Runtime& runtime) {
     runtime.replaceFunction(0x46a330u, countSound<2, SND_fn_lSendRequestChannelSound_0x46a330, 0x46a330u>);
     runtime.replaceFunction(0x46bf70u, countSound<3, SND_fn_lPlaySnd_0x46bf70, 0x46bf70u>);
     setupSaves();
+    setupLanguage();
     setupWindow(runtime);
     selectTarzanRenderer(runtime);
 }
