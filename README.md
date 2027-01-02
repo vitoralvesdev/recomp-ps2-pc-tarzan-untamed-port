@@ -16,31 +16,36 @@
 
 O jogo de PlayStation 2 **Tarzan Untamed** (na Europa, *Disney's Tarzan - Freeride*) rodando direto no **Windows x64**, sem emulador. Projeto não oficial: você precisa da sua própria **ISO** (só a versão europeia, `SLES_503.50`, está em trabalho).
 
-> **Em desenvolvimento (01/01/2027). Ainda não dá para jogar de verdade.** O jogo abre, passa pelos menus, cria um jogo salvo e carrega a primeira fase, mas muito devagar e com o Tarzan desenhado pela metade.
+> **Em desenvolvimento (01/01/2027). Ainda não há download.** No PC de desenvolvimento o jogo abre, passa pelos menus, salva um jogo novo e carrega a primeira fase.
 
 ## Como jogar
 
 Ainda não há download. A primeira versão jogável sairá em [Releases](https://github.com/vitoralvesdev/recomp-ps2-pc-tarzan-untamed-port/releases), com launcher próprio que instala a partir da sua ISO.
 
+No launcher (no modelo do port do Skate, com instalação pela ISO e logs) você escolhe a resolução (512 x 448 até 4K), janela, sem borda ou tela cheia, e 16:9 ([detalhes](docs/historico-tecnico.md#resolução-widescreen-e-saves-01012027)):
+
+- **Resolução:** o jogo é desenhado pela placa de vídeo, como no port do Skate.
+- **16:9:** abre o campo de visão da câmera 3D, em vez de esticar a imagem; menus e textos ficam um pouco esticados. Câmera ainda não conferida em fase.
+- **Saves:** arquivos comuns na pasta `saves\profile-1`. Carregar um save depois desta mudança ainda não foi testado.
+
 ## Controles
 
-| Ação                | Teclado                        |
-| ------------------- | ------------------------------ |
-| Direção             | WASD ou setas                  |
-| Botão X             | Espaço ou X                    |
-| Círculo             | C ou Esc                       |
-| Quadrado            | Z                              |
-| Triângulo           | V                              |
-| Start               | Enter                          |
-| Select              | Tab                            |
-| L1 / R1             | Q / E                          |
-| L2 / R2             | Shift esquerdo / Shift direito |
+Teclado e controle funcionam ao mesmo tempo, como no port do Skate ([detalhes](docs/historico-tecnico.md#teclado-e-controles-02012027)). Ainda não testados em jogo.
 
-Há suporte a controle (gamepad), ainda sem teste neste jogo. Os comandos dentro da fase também não foram conferidos.
+| PS2 | Xbox | Teclado |
+|---|---|---|
+| Movimento | D-pad / analógico esquerdo | WASD ou setas |
+| Analógico direito | Analógico direito | I J K L |
+| Cruz / Círculo | A / B | Espaço ou X / C ou Esc |
+| Quadrado / Triângulo | X / Y | Z / V |
+| L1 / R1 | LB / RB | Q / E |
+| L2 / R2 | LT / RT | Shift esquerdo / direito, ou 1 / 3 |
+| L3 / R3 | Clique nos analógicos | Ctrl esquerdo / direito |
+| Start / Select | Menu / View | Enter / Tab |
 
 ## Requisitos
 
-Windows x64. Placa de vídeo, processador, memória e espaço mínimos ainda não foram medidos.
+Windows x64 e placa de vídeo com **OpenGL 4.6**. Processador, memória e espaço mínimos ainda não foram medidos.
 
 ## RecompLauncher
 
@@ -48,7 +53,19 @@ O `recomplauncher.json` já está no repositório. O jogo ainda **não** foi pub
 
 ## Desempenho
 
-Os menus rodam a cerca de 20 quadros por segundo e a primeira fase a cerca de 1. Melhorar isso é a prioridade, junto com resolução até 4K, tela 16:9 e saves no Windows.
+- **Corpo dos personagens (a confirmar em jogo):** o Tarzan aparecia só com a cabeça porque o recompilador gravava errado as matrizes dos ossos.
+- Correções do PS2Recomp atual (cópias de memória, envio de gráficos, threads e cálculo) e menos trabalho do PC a cada troca de programa gráfico.
+- Os programas gráficos do console (VU1) capturados em jogo agora são traduzidos para código do PC, com o recompilador do port do Skate.
+- **Fase ainda não confirmada:** os 50 fps sem travamentos não foram verificados. Um medidor grava no log onde o tempo é gasto.
+- Som: o chip de áudio do console (SPU2) passou a ser emulado, com o eco (reverb).
+- Launcher com texturas HD, guia de controles, limite de FPS, V-Sync e RetroAchievements (ainda não testados em jogo).
+- Tradução para português do Brasil, com `Ã` e `Õ` novos nas fontes (Configurações → Launcher → Idioma do jogo; ainda não testado em jogo).
+- Som mudo: os mapas de som não carregavam (o módulo de áudio não conseguia esperar suas próprias tarefas nem reaproveitar memória). Som confirmado em jogo.
+- Imagem embaçada: a redução para a tela usava uma cópia de metade da resolução. Ainda não conferido em jogo.
+- A parte de baixo da imagem não é mais cortada (o jogo PAL usa 512 linhas). Ainda não conferido em jogo.
+- Som continua sem sair no jogo. A busca de bancos pelo nome foi adicionada, mas não resolveu no teste.
+- Relógio do jogo segue o do computador (personagem acelerado) e fases destravadas de 25 para 60 fps (opções de 30, 50 e 60 no launcher). Ainda não testado em jogo.
+- O processamento dos gráficos 3D (VU1) passou para um segundo núcleo do PC.
 
 ## Se algo não abrir
 
