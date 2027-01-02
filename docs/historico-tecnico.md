@@ -201,3 +201,7 @@ O backend de pad do PS2Recomp (`ps2_pad.cpp`) só lia o teclado quando não havi
 - o log lista cada controle conectado (`[input] controle N: nome`).
 
 Não testado em jogo. A lógica é coberta por `tests/pc_pad_test.cpp` (raylib simulado), que o GitHub Actions roda junto com o build do launcher.
+
+## Bancos de som carregados pela metade (02/01/2027)
+
+O `WaitEventFlag` com que a LIBSD espera o fim de cada envio ao SPU2 não esperava quando chamado dentro de um pedido RPC. O canal seguia ocupado e, em cada mapa, só o primeiro pedaço do banco chegava à memória de som; o banco do idioma (`MAPS.LM1`) não chegava. No teste isolado, os sons audíveis de `w1_1_gm` passaram de 35 para 184 dos 207, incluindo os 16 do banco em inglês. Os demais são tocados pelo módulo com pitch ou volume zero, ou não ligam voz; não investigado. No jogo, o responsável confirmou que o som saiu (02/01/2027).
