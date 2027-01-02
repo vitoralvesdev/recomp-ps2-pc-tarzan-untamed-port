@@ -25,7 +25,7 @@ O ZIP leva só o launcher, o `recomplauncher.json`, o runtime com as DLLs, os te
 Depois do teste, com a `main` atualizada:
 
 ```powershell
-gh release create 0.1.0 .\dist\TarzanUntamed-0.1.0-windows-x64.zip .\dist\SHA256SUMS.txt --target main --title "Tarzan Untamed 0.1.0 para Windows" --notes-file .\docs\releases\0.1.0.md
+gh release create 0.10.0 .\dist\TarzanUntamed-0.10.0-windows-x64.zip .\dist\SHA256SUMS.txt --target main --title "Tarzan Untamed 0.10.0 para Windows" --notes-file .\docs\releases\0.10.0.md
 ```
 
 ## 4. Enviar ao RecompLauncher
