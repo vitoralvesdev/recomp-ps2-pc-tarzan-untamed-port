@@ -363,6 +363,8 @@ public:
 
     [[nodiscard]] EeKernelSnapshot snapshot() const;
     void publishSnapshot();
+    void publishSnapshotExact();
+    uint64_t m_snapshotCycle = 0u;
 
 private:
     struct ScheduledEvent
