@@ -10,6 +10,9 @@ struct Settings {
     bool gpuRenderer = true;
     int windowMode = 0; // TARZAN_WINDOW_MODE: 0 janela, 1 sem borda, 2 tela cheia
     bool widescreen = true; // TARZAN_WIDESCREEN
+    bool hdTextures = true; // DISNEY_TEXTURES: filtro HD nas texturas do jogo (so no renderizador GPU)
+    bool vsync = true;  // TARZAN_VSYNC
+    int fpsLimit = 60;  // TARZAN_FPS: 30, 50 (ritmo do disco PAL) ou 60
     bool checkUpdatesOnStart = true;
     bool closeLauncherOnPlay = false; // fecha o launcher depois que o jogo abre
 };
