@@ -42,6 +42,10 @@ namespace ps2_stubs
 #define PT_LOAD 1            // Loadable segment
 
 static constexpr int FB_WIDTH = 640;
+// Ganchos do port: definidos aqui para nao mudar ps2_runtime.h (recompilaria o jogo inteiro).
+void (*g_ps2HostOverlay)() = nullptr;
+void (*g_ps2HostShutdown)() = nullptr;
+
 static constexpr int FB_HEIGHT = 512;
 static constexpr int DEFAULT_DISPLAY_HEIGHT = 448;
 static constexpr uint32_t DEFAULT_FB_SIZE = FB_WIDTH * FB_HEIGHT * 4;
@@ -541,6 +545,8 @@ PS2Runtime::~PS2Runtime()
 #else
         if (IsAudioDeviceReady())
         {
+            if (g_ps2HostShutdown)
+                g_ps2HostShutdown();
             CloseAudioDevice();
             m_audioBackend.setAudioReady(false);
         }
@@ -2489,10 +2495,12 @@ void PS2Runtime::run()
             shown = Texture2D{picture.texture, picture.width, picture.height, 1, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8};
             presentWidth = picture.width > 0 ? static_cast<uint32_t>(picture.width) : FB_WIDTH;
             presentHeight = picture.height > 0 ? static_cast<uint32_t>(picture.height) : DEFAULT_DISPLAY_HEIGHT;
-            // A picture much larger than the window (4K in a small window) shimmers with one bilinear sample:
-            // average it down through mipmaps instead.
+            // A picture more than twice the window shimmers with one bilinear sample: average it down through
+            // mipmaps. Port: up to 2x one bilinear sample is already that average, and trilinear filtering would
+            // blend towards the half-size level and blur the picture (the 512-line PAL image at 4x on 1080p).
             static uint64_t mipmappedSequence = 0u;
-            if (shown.id != 0u && shown.height * 4 > GetRenderHeight() * 5 && picture.sequence != mipmappedSequence)
+            if (shown.id != 0u && shown.height > GetRenderHeight() * 2 && shown.width > GetRenderWidth() * 2 &&
+                picture.sequence != mipmappedSequence)
             {
                 mipmappedSequence = picture.sequence;
                 SetTraceLogLevel(LOG_WARNING); // raylib would log every generation
@@ -2528,6 +2536,8 @@ void PS2Runtime::run()
         {
             m_debugUiDrawCallback(*this, m_debugUiUserData);
         }
+        if (g_ps2HostOverlay)
+            g_ps2HostOverlay();
         EndDrawing();
 
         // Diagnostico opcional (TARZAN_TRACE=1): threads do convidado e uma captura da tela a cada 2 s.

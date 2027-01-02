@@ -17,7 +17,9 @@
 #include "imports/iop_vblank.h"
 #include "iop_emulator_const.h"
 
+#include <set>
 #include <algorithm>
+#include <cstdlib>
 #include <cctype>
 #include <map>
 #include <optional>
@@ -266,6 +268,28 @@ namespace ps2x::iop::detail
             if (iequals(call.library, "loadcore") && loadcore.dispatchImport(call.ordinal, cpu))
                 return ImportDisposition::Handled;
 
+            // Port: o tratador de um pedido RPC e uma thread no console: ao pausar ou esperar um semaforo, as outras
+            // threads rodam. Aqui ele e uma chamada direta, entao a espera roda o IOP por dentro dela. Sem isso o
+            // SNDCDRT girava esperando a thread de som ate estourar o limite e nunca carregava os mapas de som.
+            if (inRpcCall && callDepth == 1u && !kernel.hasCurrentThread())
+            {
+                const bool threadCall = iequals(call.library, "thbase") || iequals(call.library, "threadman");
+                if (threadCall && call.ordinal == 20u)
+                {
+                    // GetThreadId: o pedido tem id proprio no console; 0 marcaria os cadeados do modulo como livres.
+                    cpu.gpr[2] = 0x7FFFu;
+                    return ImportDisposition::Handled;
+                }
+                if (threadCall && call.ordinal == 33u)
+                    waitInsideRpc((static_cast<uint64_t>(cpu.gpr[4]) * kIopClockHz + 999'999ull) / 1'000'000ull);
+                else if (iequals(call.library, "thsemap") && call.ordinal == 8u)
+                {
+                    const int id = static_cast<int>(cpu.gpr[4]);
+                    for (uint32_t tries = 0u; tries < 20'000u && kernel.semaphoreEmpty(id); ++tries)
+                        waitInsideRpc(kIopClockHz / 10'000u);
+                }
+            }
+
             if (iequals(call.library, "thbase") || iequals(call.library, "threadman"))
             {
                 return kernel.dispatchThreadImport(call.ordinal, cpu, totalCycles)
@@ -358,6 +382,13 @@ namespace ps2x::iop::detail
             return ImportDisposition::Missing;
         }
 
+        void waitInsideRpc(uint64_t cycles) noexcept
+        {
+            const uint64_t before = totalInstructions;
+            runCycles(std::max<uint64_t>(cycles, 1u));
+            waitedInstructions += totalInstructions - before; // nao conta no limite do pedido
+        }
+
         bool step(CpuState &cpu)
         {
             if (cpu.stopped)
@@ -402,10 +433,15 @@ namespace ps2x::iop::detail
             CpuState *previous = activeCpu;
             activeCpu = &cpu;
             const uint64_t start = totalInstructions;
-            while (!cpu.stopped && !cpu.yielded && totalInstructions - start < instructionBudget)
+            const uint64_t waitedStart = waitedInstructions;
+            while (!cpu.stopped && !cpu.yielded &&
+                   totalInstructions - start - (waitedInstructions - waitedStart) < instructionBudget)
             {
                 if (!step(cpu))
                     break;
+                // Port: durante um pedido RPC o chip de som tambem anda; a LIBSD espera o envio de amostras terminar.
+                if (inRpcCall && !servicingSpu2 && totalCycles >= nextSpu2Cycle)
+                    serviceSpu2();
                 if (!servicingDmaInterrupts && !pendingDmaInterrupts.empty())
                     servicePendingDmaInterrupts();
                 if (!servicingGuestCallbacks && !pendingGuestCallbacks.empty())
@@ -456,6 +492,9 @@ namespace ps2x::iop::detail
             }
             cpu.gpr[31] = kCallReturnSentinel;
             runCpu(cpu, budget);
+            if (inRpcCall && depth == 0u && cpu.pc != kCallReturnSentinel)
+                log(LogLevel::Warning, "[som] pedido ao modulo interrompido antes de terminar, pc=" + std::to_string(cpu.pc) +
+                                           (cpu.yielded ? " (pausa)" : cpu.stopped ? " (erro)" : " (limite de instrucoes)"));
             return cpu.gpr[2];
         }
 
@@ -562,6 +601,25 @@ namespace ps2x::iop::detail
 
             spu2Samples.clear();
             const Spu2::Interrupts interrupts = memory.advanceSpu2(totalCycles, spu2Samples);
+            for (const int16_t sample : spu2Samples)
+                somPeak = std::max(somPeak, std::abs(static_cast<int>(sample)));
+            if (totalCycles >= nextSomReport)
+            {
+                // Port: a cada 5 s, o que o chip de som recebeu e tocou.
+                nextSomReport = totalCycles + 5u * 36864000ull;
+                Spu2 &spu = memory.spu2();
+                log(LogLevel::Info, "[som] vozes ligadas=" + std::to_string(spu.statKeyOns) + " dados enviados=" +
+                                        std::to_string(spu.statDmaBytes) + " bytes pico=" + std::to_string(somPeak));
+                std::string totals = "[som] comandos";
+                for (size_t code = 0; code < somTotals.size(); ++code)
+                    if (somTotals[code] != 0u)
+                        totals += " " + std::to_string(code) + "x" + std::to_string(somTotals[code]);
+                log(LogLevel::Info, totals);
+                somTotals.fill(0u);
+                spu.statKeyOns = 0;
+                spu.statDmaBytes = 0;
+                somPeak = 0;
+            }
             if (!spu2Samples.empty())
                 host.audioSamples(spu2Samples.data(), static_cast<uint32_t>(spu2Samples.size() / 2u));
 
@@ -734,11 +792,18 @@ namespace ps2x::iop::detail
         uint32_t moduleCursor = kModuleLoadBase;
         uint64_t totalCycles = 0;
         uint64_t totalInstructions = 0;
+        uint64_t waitedInstructions = 0;
+        bool inRpcCall = false;
         uint64_t eeCycleCarry = 0;
         CpuState *activeCpu = nullptr;
         std::string lastError;
         std::vector<int16_t> spu2Samples;
         uint64_t nextSpu2Cycle = 0;
+        uint64_t nextSomReport = 0;
+        int somPeak = 0;
+        std::array<uint8_t, 64> somCalls{};
+        std::array<uint32_t, 64> somTotals{};
+        std::set<uint32_t> somTypes;
         bool servicingSpu2 = false;
         bool servicingDmaInterrupts = false;
         bool servicingGuestCallbacks = false;
@@ -786,7 +851,45 @@ namespace ps2x::iop::detail
 
     RpcResult IopEmulator::handleRpc(const RpcRequest &request)
     {
-        return m_impl->rpc.handleRpc(request, *m_impl);
+        // Port: pilha de pedidos de som (comando 6): o conteudo de cada tipo novo, antes de o modulo processar.
+        if (request.sid == 0x12345678u && request.function < m_impl->somTotals.size())
+        {
+            ++m_impl->somTotals[request.function];
+            if (request.function == 6u && request.send.address != 0u && request.send.size >= 4u)
+            {
+                uint32_t words[16] = {};
+                (void)m_impl->host.readGuest(request.send.address, words, std::min<uint32_t>(request.send.size, sizeof(words)));
+                if (m_impl->somTypes.size() < 32u && m_impl->somTypes.insert(words[0]).second)
+                {
+                    std::string line = "[som] pilha tipo=" + std::to_string(words[0]) + " bytes=" + std::to_string(request.send.size) + " :";
+                    for (const uint32_t word : words)
+                        line += " " + std::to_string(static_cast<int32_t>(word));
+                    m_impl->log(LogLevel::Info, line);
+                }
+            }
+        }
+        m_impl->inRpcCall = true;
+        RpcResult result = m_impl->rpc.handleRpc(request, *m_impl);
+        m_impl->inRpcCall = false;
+        // Port: os primeiros pedidos de cada tipo ao modulo de som do jogo (SNDCDRT) e a resposta.
+        if (request.sid == 0x12345678u && request.function < m_impl->somCalls.size() && m_impl->somCalls[request.function] < 3u)
+        {
+            ++m_impl->somCalls[request.function];
+            uint32_t reply = 0;
+            if (request.receive.address != 0u && request.receive.size >= 4u)
+                (void)m_impl->host.readGuest(request.receive.address, &reply, sizeof(reply));
+            std::string text;
+            if (request.send.address != 0u && request.send.size != 0u)
+            {
+                char bytes[33] = {};
+                (void)m_impl->host.readGuest(request.send.address, bytes, std::min<uint32_t>(request.send.size, 32u));
+                for (const char *c = bytes; *c >= 32 && *c < 127; ++c)
+                    text += *c;
+            }
+            m_impl->log(LogLevel::Info, "[som] pedido " + std::to_string(request.function) + " '" + text +
+                                            "' atendido=" + std::to_string(result.handled) + " resposta=" + std::to_string(reply));
+        }
+        return result;
     }
 
     bool IopEmulator::hasRpcServer(uint32_t sid) const noexcept

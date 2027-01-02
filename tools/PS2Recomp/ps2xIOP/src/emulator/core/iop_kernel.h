@@ -50,6 +50,14 @@ namespace ps2x::iop::detail
 
         void reset();
 
+        // Port: um pedido RPC roda fora das threads do IOP; estas consultas deixam o emulador esperar por ele.
+        [[nodiscard]] bool hasCurrentThread() const noexcept { return m_currentThread != nullptr; }
+        [[nodiscard]] bool semaphoreEmpty(int id) const noexcept
+        {
+            const auto it = m_semaphores.find(id);
+            return it != m_semaphores.end() && it->second.current <= 0;
+        }
+
         [[nodiscard]] bool dispatchThreadImport(uint16_t ordinal, IopCpuState &cpu, uint64_t currentCycle);
         [[nodiscard]] bool dispatchSemaphoreImport(uint16_t ordinal, IopCpuState &cpu);
         [[nodiscard]] bool dispatchEventImport(uint16_t ordinal, IopCpuState &cpu);

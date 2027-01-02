@@ -28,7 +28,87 @@ diff --git a/ps2xIOP/include/ps2x/iop/iop_host.h b/ps2xIOP/include/ps2x/iop/iop_
 diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
 --- a/ps2xIOP/src/emulator/iop_emulator.cpp
 +++ b/ps2xIOP/src/emulator/iop_emulator.cpp
-@@ -553,6 +553,38 @@
+@@ -17,7 +17,9 @@
+ #include "imports/iop_vblank.h"
+ #include "iop_emulator_const.h"
+ 
++#include <set>
+ #include <algorithm>
++#include <cstdlib>
+ #include <cctype>
+ #include <map>
+ #include <optional>
+@@ -266,6 +268,28 @@
+             if (iequals(call.library, "loadcore") && loadcore.dispatchImport(call.ordinal, cpu))
+                 return ImportDisposition::Handled;
+ 
++            // Port: o tratador de um pedido RPC e uma thread no console: ao pausar ou esperar um semaforo, as outras
++            // threads rodam. Aqui ele e uma chamada direta, entao a espera roda o IOP por dentro dela. Sem isso o
++            // SNDCDRT girava esperando a thread de som ate estourar o limite e nunca carregava os mapas de som.
++            if (inRpcCall && callDepth == 1u && !kernel.hasCurrentThread())
++            {
++                const bool threadCall = iequals(call.library, "thbase") || iequals(call.library, "threadman");
++                if (threadCall && call.ordinal == 20u)
++                {
++                    // GetThreadId: o pedido tem id proprio no console; 0 marcaria os cadeados do modulo como livres.
++                    cpu.gpr[2] = 0x7FFFu;
++                    return ImportDisposition::Handled;
++                }
++                if (threadCall && call.ordinal == 33u)
++                    waitInsideRpc((static_cast<uint64_t>(cpu.gpr[4]) * kIopClockHz + 999'999ull) / 1'000'000ull);
++                else if (iequals(call.library, "thsemap") && call.ordinal == 8u)
++                {
++                    const int id = static_cast<int>(cpu.gpr[4]);
++                    for (uint32_t tries = 0u; tries < 20'000u && kernel.semaphoreEmpty(id); ++tries)
++                        waitInsideRpc(kIopClockHz / 10'000u);
++                }
++            }
++
+             if (iequals(call.library, "thbase") || iequals(call.library, "threadman"))
+             {
+                 return kernel.dispatchThreadImport(call.ordinal, cpu, totalCycles)
+@@ -358,6 +382,13 @@
+             return ImportDisposition::Missing;
+         }
+ 
++        void waitInsideRpc(uint64_t cycles) noexcept
++        {
++            const uint64_t before = totalInstructions;
++            runCycles(std::max<uint64_t>(cycles, 1u));
++            waitedInstructions += totalInstructions - before; // nao conta no limite do pedido
++        }
++
+         bool step(CpuState &cpu)
+         {
+             if (cpu.stopped)
+@@ -402,10 +433,15 @@
+             CpuState *previous = activeCpu;
+             activeCpu = &cpu;
+             const uint64_t start = totalInstructions;
+-            while (!cpu.stopped && !cpu.yielded && totalInstructions - start < instructionBudget)
++            const uint64_t waitedStart = waitedInstructions;
++            while (!cpu.stopped && !cpu.yielded &&
++                   totalInstructions - start - (waitedInstructions - waitedStart) < instructionBudget)
+             {
+                 if (!step(cpu))
+                     break;
++                // Port: durante um pedido RPC o chip de som tambem anda; a LIBSD espera o envio de amostras terminar.
++                if (inRpcCall && !servicingSpu2 && totalCycles >= nextSpu2Cycle)
++                    serviceSpu2();
+                 if (!servicingDmaInterrupts && !pendingDmaInterrupts.empty())
+                     servicePendingDmaInterrupts();
+                 if (!servicingGuestCallbacks && !pendingGuestCallbacks.empty())
+@@ -456,6 +492,9 @@
+             }
+             cpu.gpr[31] = kCallReturnSentinel;
+             runCpu(cpu, budget);
++            if (inRpcCall && depth == 0u && cpu.pc != kCallReturnSentinel)
++                log(LogLevel::Warning, "[som] pedido ao modulo interrompido antes de terminar, pc=" + std::to_string(cpu.pc) +
++                                           (cpu.yielded ? " (pausa)" : cpu.stopped ? " (erro)" : " (limite de instrucoes)"));
+             return cpu.gpr[2];
+         }
+ 
+@@ -553,6 +592,57 @@
              servicingGuestCallbacks = false;
          }
  
@@ -41,6 +121,25 @@ diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_em
 +
 +            spu2Samples.clear();
 +            const Spu2::Interrupts interrupts = memory.advanceSpu2(totalCycles, spu2Samples);
++            for (const int16_t sample : spu2Samples)
++                somPeak = std::max(somPeak, std::abs(static_cast<int>(sample)));
++            if (totalCycles >= nextSomReport)
++            {
++                // Port: a cada 5 s, o que o chip de som recebeu e tocou.
++                nextSomReport = totalCycles + 5u * 36864000ull;
++                Spu2 &spu = memory.spu2();
++                log(LogLevel::Info, "[som] vozes ligadas=" + std::to_string(spu.statKeyOns) + " dados enviados=" +
++                                        std::to_string(spu.statDmaBytes) + " bytes pico=" + std::to_string(somPeak));
++                std::string totals = "[som] comandos";
++                for (size_t code = 0; code < somTotals.size(); ++code)
++                    if (somTotals[code] != 0u)
++                        totals += " " + std::to_string(code) + "x" + std::to_string(somTotals[code]);
++                log(LogLevel::Info, totals);
++                somTotals.fill(0u);
++                spu.statKeyOns = 0;
++                spu.statDmaBytes = 0;
++                somPeak = 0;
++            }
 +            if (!spu2Samples.empty())
 +                host.audioSamples(spu2Samples.data(), static_cast<uint32_t>(spu2Samples.size() / 2u));
 +
@@ -67,7 +166,7 @@ diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_em
          void runCycles(uint64_t cycles) noexcept
          {
              try
-@@ -560,13 +592,14 @@
+@@ -560,13 +650,14 @@
                  const uint64_t target = totalCycles + cycles;
                  while (totalCycles < target)
                  {
@@ -83,16 +182,91 @@ diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_em
                          for (const auto &[irq, completionCycle] : pendingDmaInterrupts)
                              nextWake = std::min(nextWake, completionCycle);
                          if (!pendingGuestCallbacks.empty())
-@@ -704,6 +737,9 @@
+@@ -701,9 +792,19 @@
+         uint32_t moduleCursor = kModuleLoadBase;
+         uint64_t totalCycles = 0;
+         uint64_t totalInstructions = 0;
++        uint64_t waitedInstructions = 0;
++        bool inRpcCall = false;
          uint64_t eeCycleCarry = 0;
          CpuState *activeCpu = nullptr;
          std::string lastError;
 +        std::vector<int16_t> spu2Samples;
 +        uint64_t nextSpu2Cycle = 0;
++        uint64_t nextSomReport = 0;
++        int somPeak = 0;
++        std::array<uint8_t, 64> somCalls{};
++        std::array<uint32_t, 64> somTotals{};
++        std::set<uint32_t> somTypes;
 +        bool servicingSpu2 = false;
          bool servicingDmaInterrupts = false;
          bool servicingGuestCallbacks = false;
          uint32_t callDepth = 0u;
+@@ -750,7 +851,45 @@
+ 
+     RpcResult IopEmulator::handleRpc(const RpcRequest &request)
+     {
+-        return m_impl->rpc.handleRpc(request, *m_impl);
++        // Port: pilha de pedidos de som (comando 6): o conteudo de cada tipo novo, antes de o modulo processar.
++        if (request.sid == 0x12345678u && request.function < m_impl->somTotals.size())
++        {
++            ++m_impl->somTotals[request.function];
++            if (request.function == 6u && request.send.address != 0u && request.send.size >= 4u)
++            {
++                uint32_t words[16] = {};
++                (void)m_impl->host.readGuest(request.send.address, words, std::min<uint32_t>(request.send.size, sizeof(words)));
++                if (m_impl->somTypes.size() < 32u && m_impl->somTypes.insert(words[0]).second)
++                {
++                    std::string line = "[som] pilha tipo=" + std::to_string(words[0]) + " bytes=" + std::to_string(request.send.size) + " :";
++                    for (const uint32_t word : words)
++                        line += " " + std::to_string(static_cast<int32_t>(word));
++                    m_impl->log(LogLevel::Info, line);
++                }
++            }
++        }
++        m_impl->inRpcCall = true;
++        RpcResult result = m_impl->rpc.handleRpc(request, *m_impl);
++        m_impl->inRpcCall = false;
++        // Port: os primeiros pedidos de cada tipo ao modulo de som do jogo (SNDCDRT) e a resposta.
++        if (request.sid == 0x12345678u && request.function < m_impl->somCalls.size() && m_impl->somCalls[request.function] < 3u)
++        {
++            ++m_impl->somCalls[request.function];
++            uint32_t reply = 0;
++            if (request.receive.address != 0u && request.receive.size >= 4u)
++                (void)m_impl->host.readGuest(request.receive.address, &reply, sizeof(reply));
++            std::string text;
++            if (request.send.address != 0u && request.send.size != 0u)
++            {
++                char bytes[33] = {};
++                (void)m_impl->host.readGuest(request.send.address, bytes, std::min<uint32_t>(request.send.size, 32u));
++                for (const char *c = bytes; *c >= 32 && *c < 127; ++c)
++                    text += *c;
++            }
++            m_impl->log(LogLevel::Info, "[som] pedido " + std::to_string(request.function) + " '" + text +
++                                            "' atendido=" + std::to_string(result.handled) + " resposta=" + std::to_string(reply));
++        }
++        return result;
+     }
+ 
+     bool IopEmulator::hasRpcServer(uint32_t sid) const noexcept
+diff --git a/ps2xIOP/src/emulator/core/iop_kernel.h b/ps2xIOP/src/emulator/core/iop_kernel.h
+--- a/ps2xIOP/src/emulator/core/iop_kernel.h
++++ b/ps2xIOP/src/emulator/core/iop_kernel.h
+@@ -50,6 +50,14 @@
+ 
+         void reset();
+ 
++        // Port: um pedido RPC roda fora das threads do IOP; estas consultas deixam o emulador esperar por ele.
++        [[nodiscard]] bool hasCurrentThread() const noexcept { return m_currentThread != nullptr; }
++        [[nodiscard]] bool semaphoreEmpty(int id) const noexcept
++        {
++            const auto it = m_semaphores.find(id);
++            return it != m_semaphores.end() && it->second.current <= 0;
++        }
++
+         [[nodiscard]] bool dispatchThreadImport(uint16_t ordinal, IopCpuState &cpu, uint64_t currentCycle);
+         [[nodiscard]] bool dispatchSemaphoreImport(uint16_t ordinal, IopCpuState &cpu);
+         [[nodiscard]] bool dispatchEventImport(uint16_t ordinal, IopCpuState &cpu);
 diff --git a/ps2xIOP/src/emulator/core/iop_memory.cpp b/ps2xIOP/src/emulator/core/iop_memory.cpp
 --- a/ps2xIOP/src/emulator/core/iop_memory.cpp
 +++ b/ps2xIOP/src/emulator/core/iop_memory.cpp
@@ -222,6 +396,34 @@ diff --git a/ps2xIOP/src/emulator/core/iop_memory.cpp b/ps2xIOP/src/emulator/cor
          m_dmaStart = DmaStart{
              secondCore ? kDmaSpu1Irq : kDmaSpu0Irq,
              std::max<uint64_t>(transferWords * 2u, 64u),
+@@ -299,7 +340,8 @@
+             return address;
+         }
+ 
+-        uint32_t candidate = alignUp(m_heapCursor, alignment);
++        // Port: como o sysmem do console, o primeiro buraco que couber (antes a memoria liberada nunca voltava).
++        uint32_t candidate = alignUp(HeapBase, alignment);
+         for (;;)
+         {
+             bool overlap = false;
+@@ -339,7 +381,16 @@
+ 
+     uint32_t IopMemory::maxFreeMemory() const
+     {
+-        return m_heapCursor < HeapLimit ? HeapLimit - m_heapCursor : 0u;
++        std::vector<Allocation> blocks(m_allocations.begin(), m_allocations.end());
++        std::sort(blocks.begin(), blocks.end(), [](const Allocation &a, const Allocation &b) { return a.address < b.address; });
++        uint32_t start = HeapBase, largest = 0u;
++        for (const Allocation &block : blocks)
++        {
++            if (block.address > start)
++                largest = std::max(largest, block.address - start);
++            start = std::max(start, block.address + block.size);
++        }
++        return std::max(largest, start < HeapLimit ? HeapLimit - start : 0u);
+     }
+ 
+     std::optional<IopMemory::Allocation> IopMemory::allocationContaining(uint32_t address) const
 diff --git a/ps2xIOP/src/emulator/core/iop_memory.h b/ps2xIOP/src/emulator/core/iop_memory.h
 --- a/ps2xIOP/src/emulator/core/iop_memory.h
 +++ b/ps2xIOP/src/emulator/core/iop_memory.h
@@ -232,17 +434,18 @@ diff --git a/ps2xIOP/src/emulator/core/iop_memory.h b/ps2xIOP/src/emulator/core/
  
  #include <cstddef>
  #include <cstdint>
-@@ -70,6 +72,9 @@
+@@ -70,6 +72,10 @@
          [[nodiscard]] std::optional<DmaStart> takeDmaStart() noexcept;
          [[nodiscard]] std::span<const uint8_t> ram() const noexcept { return m_ram; }
  
 +        // Gera o audio do SPU2 ate o ciclo informado e devolve as interrupcoes pendentes.
++        Spu2 &spu2() { return m_spu2; }
 +        Spu2::Interrupts advanceSpu2(uint64_t iopCycle, std::vector<int16_t> &out);
 +
          [[nodiscard]] static uint32_t physicalAddress(uint32_t address) noexcept;
  
      private:
-@@ -87,5 +92,6 @@
+@@ -87,5 +93,6 @@
          uint32_t m_interruptMask = 0;
          uint32_t m_interruptControl = 1;
          std::optional<DmaStart> m_dmaStart;
@@ -253,7 +456,7 @@ diff --git a/ps2xIOP/src/emulator/core/iop_spu2.cpp b/ps2xIOP/src/emulator/core/
 new file mode 100644
 --- /dev/null
 +++ b/ps2xIOP/src/emulator/core/iop_spu2.cpp
-@@ -0,0 +1,639 @@
+@@ -0,0 +1,643 @@
 +#include "iop_spu2.h"
 +
 +#include <algorithm>
@@ -478,6 +681,8 @@ new file mode 100644
 +
 +    void Spu2::keyOn(int core, uint32_t voices)
 +    {
++        for (uint32_t bits = voices; bits != 0u; bits &= bits - 1u)
++            ++statKeyOns;
 +        Core &state = m_cores[core];
 +        for (uint32_t i = 0; i < 24u; ++i)
 +        {
@@ -508,6 +713,8 @@ new file mode 100644
 +
 +    bool Spu2::dma(int core, std::span<uint8_t> ram, uint32_t source, uint32_t bytes, bool toSpu)
 +    {
++        if (toSpu)
++            statDmaBytes += bytes;
 +        Core &state = m_cores[core];
 +        if (source >= ram.size())
 +            return false;
@@ -897,7 +1104,7 @@ diff --git a/ps2xIOP/src/emulator/core/iop_spu2.h b/ps2xIOP/src/emulator/core/io
 new file mode 100644
 --- /dev/null
 +++ b/ps2xIOP/src/emulator/core/iop_spu2.h
-@@ -0,0 +1,107 @@
+@@ -0,0 +1,111 @@
 +#pragma once
 +
 +// SPU2 do PS2: 2 nucleos de 24 vozes, 2 MB de memoria de som, DMA, AutoDMA e interrupcoes.
@@ -923,6 +1130,10 @@ new file mode 100644
 +            bool spu = false;
 +            bool dma[2] = {false, false};
 +        };
++
++        // Port: contadores da linha [som] do log, zerados a cada relatorio.
++        uint32_t statKeyOns = 0;
++        uint32_t statDmaBytes = 0;
 +
 +        Spu2();
 +        void reset();
@@ -1005,6 +1216,59 @@ new file mode 100644
 +        uint32_t m_samples = 0; // amostras geradas; define o lado do reverb e a posicao na area de efeito
 +    };
 +}
+diff --git a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp b/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
+--- a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
++++ b/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
+@@ -12,6 +12,7 @@
+ #include <cstring>
+ #include <filesystem>
+ #include <limits>
++#include <set>
+ #include <string>
+ #include <system_error>
+ #include <unordered_map>
+@@ -594,6 +595,22 @@
+             return &nodes[current];
+         }
+ 
++        // Port: o SNDCDRT do Tarzan pede os bancos so pelo nome quando o jogo nao registrou as pastas de som, e o
++        // jogo so as registra quando o idioma muda; com English (o idioma inicial) nunca muda. Quem escolhe outro
++        // idioma tem as pastas registradas e nao chega aqui.
++        IsoNode *findSoundBank(const std::string &name)
++        {
++            if (name.find_first_of(":/\\") != std::string::npos)
++                return nullptr;
++            const std::string leaf = normalizedIsoComponent(name);
++            for (const char *folder : {"\\GAMEDATA\\WORLD\\SOUND\\", "\\GAMEDATA\\WORLD\\SOUND\\ENGLISH\\"})
++            {
++                if (IsoNode *node = findVirtualIsoNode(folder + leaf))
++                    return node;
++            }
++            return nullptr;
++        }
++
+         bool searchFile(uint32_t resultAddress, uint32_t nameAddress)
+         {
+             if (resultAddress == 0u || nameAddress == 0u)
+@@ -601,6 +618,10 @@
+ 
+             const std::string guestPath = memory.readString(nameAddress, 1024u);
+             IsoNode *node = findVirtualIsoNode(guestPath);
++            if (!node)
++                node = findSoundBank(guestPath);
++            if (searched.insert(guestPath).second)
++                host.log(LogLevel::Info, "[som] arquivo '" + guestPath + "' " + (node ? "encontrado" : "NAO encontrado"));
+             if (!node)
+                 return false;
+ 
+@@ -718,6 +739,7 @@
+         uint32_t lastError = kCdvdErrorNone;
+         uint32_t streamFlag = 0u;
+         uint32_t lastReadTimeout = 0u;
++        std::set<std::string> searched;
+         int interruptEventFlagId = 0;
+         uint64_t imageHandle = 0u;
+         bool virtualIsoBuilt = false;
 diff --git a/ps2xRecomp/src/lib/mmi_translator.cpp b/ps2xRecomp/src/lib/mmi_translator.cpp
 --- a/ps2xRecomp/src/lib/mmi_translator.cpp
 +++ b/ps2xRecomp/src/lib/mmi_translator.cpp
@@ -2547,7 +2811,27 @@ diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runti
  #include <stdexcept>
  #include <fstream>
  #include <algorithm>
-@@ -607,7 +611,26 @@
+@@ -38,6 +42,10 @@
+ #define PT_LOAD 1            // Loadable segment
+ 
+ static constexpr int FB_WIDTH = 640;
++// Ganchos do port: definidos aqui para nao mudar ps2_runtime.h (recompilaria o jogo inteiro).
++void (*g_ps2HostOverlay)() = nullptr;
++void (*g_ps2HostShutdown)() = nullptr;
++
+ static constexpr int FB_HEIGHT = 512;
+ static constexpr int DEFAULT_DISPLAY_HEIGHT = 448;
+ static constexpr uint32_t DEFAULT_FB_SIZE = FB_WIDTH * FB_HEIGHT * 4;
+@@ -537,6 +545,8 @@
+ #else
+         if (IsAudioDeviceReady())
+         {
++            if (g_ps2HostShutdown)
++                g_ps2HostShutdown();
+             CloseAudioDevice();
+             m_audioBackend.setAudioReady(false);
+         }
+@@ -607,7 +617,26 @@
  
  void PS2Runtime::advanceIopEeCycles(uint64_t eeCycles) noexcept
  {
@@ -2575,7 +2859,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runti
  }
  
  void PS2Runtime::resetIop()
-@@ -668,42 +691,44 @@
+@@ -668,42 +697,44 @@
      m_gifArbiter.setProcessPacketFn([this](const uint8_t *data, uint32_t size)
                                      { m_gs.processGIFPacket(data, size); });
      m_memory.setGifArbiter(&m_gifArbiter);
@@ -2656,7 +2940,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runti
      resetIop();
      m_vu0.reset();
      m_vu1.reset();
-@@ -1353,6 +1378,10 @@
+@@ -1353,6 +1384,10 @@
      ctx->pc = targetPc;
      const bool isCall = (kind == GuestBranchKind::DirectCall || kind == GuestBranchKind::IndirectCall);
  
@@ -2667,7 +2951,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runti
      // Every inter-function transfer is also a deterministic EE safe point.
      // Backward edges inside generated functions use eeCheckpointDue(), while
      // this charge bounds straight-line call chains that have no local loop.
-@@ -1372,7 +1401,12 @@
+@@ -1372,7 +1407,12 @@
          return false;
      }
  
@@ -2681,7 +2965,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runti
      {
          reportMissingFunction(rdram, ctx, targetPc, sourcePc, kind, debugName);
  
-@@ -1394,8 +1428,9 @@
+@@ -1394,8 +1434,9 @@
          return false;
      }
  
@@ -2692,7 +2976,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runti
      targetFn(rdram, ctx, this);
  
      if (isStopRequested() || ctx->pc == 0u)
-@@ -1403,7 +1438,9 @@
+@@ -1403,7 +1444,9 @@
          return false;
      }
  
@@ -2703,7 +2987,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runti
      {
          ctx->pc = fallthroughPc;
      }
-@@ -1487,7 +1524,10 @@
+@@ -1487,7 +1530,10 @@
  {
      for (uint32_t cause : m_memory.consumeCompletedDmacCauses())
      {
@@ -2715,7 +2999,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runti
      }
  }
  
-@@ -1975,6 +2015,13 @@
+@@ -1975,6 +2021,13 @@
      return m_guestHeapConfigured ? m_guestHeapLimit : m_guestHeapSuggestedBase;
  }
  
@@ -2729,7 +3013,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runti
  uint32_t PS2Runtime::reserveAsyncCallbackStack(uint32_t size, uint32_t alignment)
  {
      if (size == 0u)
-@@ -2422,7 +2469,43 @@
+@@ -2422,7 +2475,45 @@
          });
          uint32_t presentWidth = FB_WIDTH;
          uint32_t presentHeight = DEFAULT_DISPLAY_HEIGHT;
@@ -2754,10 +3038,12 @@ diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runti
 +            shown = Texture2D{picture.texture, picture.width, picture.height, 1, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8};
 +            presentWidth = picture.width > 0 ? static_cast<uint32_t>(picture.width) : FB_WIDTH;
 +            presentHeight = picture.height > 0 ? static_cast<uint32_t>(picture.height) : DEFAULT_DISPLAY_HEIGHT;
-+            // A picture much larger than the window (4K in a small window) shimmers with one bilinear sample:
-+            // average it down through mipmaps instead.
++            // A picture more than twice the window shimmers with one bilinear sample: average it down through
++            // mipmaps. Port: up to 2x one bilinear sample is already that average, and trilinear filtering would
++            // blend towards the half-size level and blur the picture (the 512-line PAL image at 4x on 1080p).
 +            static uint64_t mipmappedSequence = 0u;
-+            if (shown.id != 0u && shown.height * 4 > GetRenderHeight() * 5 && picture.sequence != mipmappedSequence)
++            if (shown.id != 0u && shown.height > GetRenderHeight() * 2 && shown.width > GetRenderWidth() * 2 &&
++                picture.sequence != mipmappedSequence)
 +            {
 +                mipmappedSequence = picture.sequence;
 +                SetTraceLogLevel(LOG_WARNING); // raylib would log every generation
@@ -2774,7 +3060,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runti
  
          BeginDrawing();
          ClearBackground(BLACK);
-@@ -2430,21 +2513,91 @@
+@@ -2430,21 +2521,93 @@
          const float srcHeight = static_cast<float>(std::max<uint32_t>(1u, presentHeight));
          const float screenWidth = static_cast<float>(GetScreenWidth());
          const float screenHeight = static_cast<float>(GetScreenHeight());
@@ -2797,6 +3083,8 @@ diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runti
          {
              m_debugUiDrawCallback(*this, m_debugUiUserData);
          }
++        if (g_ps2HostOverlay)
++            g_ps2HostOverlay();
          EndDrawing();
 +
 +        // Diagnostico opcional (TARZAN_TRACE=1): threads do convidado e uma captura da tela a cada 2 s.
@@ -3146,15 +3434,19 @@ diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Ke
  }
  
  void EeScheduler::requestStop()
-@@ -354,9 +371,43 @@
+@@ -354,9 +371,47 @@
      m_eventCv.notify_one();
  }
  
 +void EeScheduler::setVideoMode(uint32_t mode)
 +{
-+    const uint32_t period = mode == 3u ? 20000u : 16667u;
++    // Port: PS2X_VBLANK_HZ troca a taxa do modo de video (um jogo PAL a 60 Hz).
++    const char *forced = std::getenv("PS2X_VBLANK_HZ");
++    const int asked = forced ? std::atoi(forced) : 0;
++    const uint32_t hz = (asked == 50 || asked == 60) ? static_cast<uint32_t>(asked) : (mode == 3u ? 50u : 60u);
++    const uint32_t period = hz == 50u ? 20000u : 16667u;
 +    if (m_vblankPeriodUs.exchange(period) != period)
-+        std::fprintf(stderr, "[video] modo %u: VBlank a %u Hz\n", mode, mode == 3u ? 50u : 60u);
++        std::fprintf(stderr, "[video] modo %u: VBlank a %u Hz\n", mode, hz);
 +}
 +
  bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
@@ -3191,7 +3483,7 @@ diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Ke
  
      if (m_checkpointPending.load(std::memory_order_acquire) ||
          m_stopRequested.load(std::memory_order_acquire))
-@@ -645,7 +696,8 @@
+@@ -645,7 +700,8 @@
      if (self->wakeupCount != 0u)
      {
          --self->wakeupCount;
@@ -3201,7 +3493,7 @@ diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Ke
          return;
      }
      blockCurrent(EeWaitState{EeWaitReason::Sleep, std::monostate{}});
-@@ -670,7 +722,7 @@
+@@ -670,7 +726,7 @@
      if ((target->status == EeThreadStatus::Waiting || target->status == EeThreadStatus::WaitingSuspended) &&
          target->wait.reason == EeWaitReason::Sleep)
      {
@@ -3210,7 +3502,7 @@ diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Ke
      }
      else
      {
-@@ -1484,6 +1536,17 @@
+@@ -1484,6 +1540,17 @@
  
  void EeScheduler::publishSnapshot()
  {
@@ -3228,7 +3520,7 @@ diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Ke
      EeKernelSnapshot next{};
      next.sequence = ++m_snapshotSequence;
      next.eeCycle = m_eeCycle;
-@@ -1643,6 +1706,8 @@
+@@ -1643,6 +1710,8 @@
      removeReady(item);
      removeFromWaitObject(item);
      item.status = EeThreadStatus::Dormant;
@@ -3237,7 +3529,7 @@ diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Ke
      item.wait = {};
      item.resumeCompletion = {};
      item.suspendCount = 0;
-@@ -1784,7 +1849,8 @@
+@@ -1784,7 +1853,8 @@
              const auto now = std::chrono::steady_clock::now();
              for (const ScheduledEvent &item : m_deadlines)
              {
@@ -3247,7 +3539,7 @@ diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Ke
                      (pacingDeadline == std::chrono::steady_clock::time_point{} ||
                       item.hostDeadline < pacingDeadline))
                  {
-@@ -1813,7 +1879,8 @@
+@@ -1813,7 +1883,8 @@
              const auto pacedNow = std::chrono::steady_clock::now();
              auto firstFuture = std::partition(m_deadlines.begin(), m_deadlines.end(),
                                                [this, pacedNow](const ScheduledEvent &item)
@@ -3257,7 +3549,7 @@ diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Ke
                                                         item.hostDeadline <= pacedNow; });
              due.insert(due.end(),
                         std::make_move_iterator(m_deadlines.begin()),
-@@ -1847,11 +1914,15 @@
+@@ -1847,11 +1918,15 @@
          {
              if (scheduled.event.type == EeEventType::VBlankStart)
              {
@@ -3276,7 +3568,7 @@ diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Ke
                                EeEvent{EeEventType::VBlankStart, 0, 0});
              }
              processEvent(scheduled.event);
-@@ -2068,21 +2139,16 @@
+@@ -2068,21 +2143,16 @@
  
  void EeScheduler::updateNextDeadline()
  {
