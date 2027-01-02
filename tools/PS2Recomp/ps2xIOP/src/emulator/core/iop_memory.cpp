@@ -13,6 +13,11 @@ namespace ps2x::iop::detail
         constexpr int kDmaSpu0Irq = 0x24;
         constexpr int kDmaSpu1Irq = 0x28;
 
+        bool isSpu2Register(uint32_t phys)
+        {
+            return phys >= IopMemory::Spu2Base && phys < IopMemory::Spu2Base + Spu2::RegisterSize;
+        }
+
         uint32_t alignUp(uint32_t value, uint32_t alignment)
         {
             return (value + alignment - 1u) & ~(alignment - 1u);
@@ -37,6 +42,19 @@ namespace ps2x::iop::detail
         m_interruptMask = 0;
         m_interruptControl = 1;
         m_dmaStart.reset();
+        m_spu2.reset();
+    }
+
+    Spu2::Interrupts IopMemory::advanceSpu2(uint64_t iopCycle, std::vector<int16_t> &out)
+    {
+        m_spu2.advance(iopCycle, out);
+        for (int core = 0; core < 2; ++core)
+        {
+            uint32_t position = 0;
+            if (m_spu2.autoDmaPosition(core, position))
+                m_hardware[(core ? kDmaSpu1Chcr : kDmaSpu0Chcr) - 8u] = position;
+        }
+        return m_spu2.takeInterrupts();
     }
 
     uint32_t IopMemory::physicalAddress(uint32_t address) noexcept
@@ -64,6 +82,8 @@ namespace ps2x::iop::detail
             std::memcpy(&value, m_ram.data() + phys, sizeof(value));
             return value;
         }
+        if (isSpu2Register(phys))
+            return m_spu2.read16(phys - Spu2Base);
         return static_cast<uint16_t>(read8(address) | (static_cast<uint16_t>(read8(address + 1u)) << 8u));
     }
 
@@ -105,6 +125,15 @@ namespace ps2x::iop::detail
             m_scratch[phys - ScratchBase] = value;
             return;
         }
+        if (isSpu2Register(phys))
+        {
+            const uint32_t offset = (phys - Spu2Base) & ~1u;
+            const uint32_t half = (phys & 1u) * 8u;
+            const uint16_t merged = static_cast<uint16_t>((m_spu2.read16(offset) & ~(0xFFu << half)) |
+                                                          (static_cast<uint32_t>(value) << half));
+            m_spu2.write16(offset, merged);
+            return;
+        }
         const uint32_t aligned = phys & ~3u;
         uint32_t current = readHardware32(aligned);
         const uint32_t shift = (phys & 3u) * 8u;
@@ -119,6 +148,11 @@ namespace ps2x::iop::detail
         {
             std::memcpy(m_ram.data() + phys, &value, sizeof(value));
             markOwned(phys, sizeof(value));
+            return;
+        }
+        if (isSpu2Register(phys))
+        {
+            m_spu2.write16(phys - Spu2Base, value);
             return;
         }
         write8(address, static_cast<uint8_t>(value));
@@ -213,6 +247,9 @@ namespace ps2x::iop::detail
 
     uint32_t IopMemory::readHardware32(uint32_t address) const
     {
+        if (isSpu2Register(address))
+            return m_spu2.read16(address - Spu2Base) |
+                   (static_cast<uint32_t>(m_spu2.read16(address - Spu2Base + 2u)) << 16u);
         const auto value = m_hardware.find(address);
         if (value != m_hardware.end())
             return value->second;
@@ -246,6 +283,13 @@ namespace ps2x::iop::detail
             break;
         }
 
+        if (isSpu2Register(address))
+        {
+            m_spu2.write16(address - Spu2Base, static_cast<uint16_t>(value));
+            m_spu2.write16(address - Spu2Base + 2u, static_cast<uint16_t>(value >> 16u));
+            return;
+        }
+
         m_hardware[address] = value;
         if ((address != kDmaSpu0Chcr && address != kDmaSpu1Chcr) || (value & kDmaStart) == 0u)
             return;
@@ -253,22 +297,19 @@ namespace ps2x::iop::detail
         const bool secondCore = address == kDmaSpu1Chcr;
         m_hardware[address] = value & ~kDmaStart;
 
-        const uint32_t statusAddress = 0x1F900344u + (secondCore ? 0x400u : 0u);
-        const uint32_t alignedStatus = statusAddress & ~3u;
-        const uint32_t shift = (statusAddress & 2u) * 8u;
-        uint32_t status = 0u;
-        if (const auto current = m_hardware.find(alignedStatus); current != m_hardware.end())
-            status = current->second;
-        status |= 0x80u << shift;
-        m_hardware[alignedStatus] = status;
-
-        const uint32_t blockControlAddress = address - sizeof(uint32_t);
-        uint32_t blockControl = 0u;
-        if (const auto current = m_hardware.find(blockControlAddress); current != m_hardware.end())
-            blockControl = current->second;
+        const uint32_t source = physicalAddress(m_hardware[address - 8u]) & (RamSize - 1u);
+        const uint32_t blockControl = m_hardware[address - 4u];
         const uint32_t wordsPerBlock = std::max<uint32_t>(blockControl & 0xFFFFu, 1u);
         const uint32_t blockCount = std::max<uint32_t>(blockControl >> 16u, 1u);
         const uint64_t transferWords = static_cast<uint64_t>(wordsPerBlock) * blockCount;
+        const uint32_t bytes = static_cast<uint32_t>(std::min<uint64_t>(transferWords * 4u, RamSize - source));
+        const bool toSpu = (value & 1u) != 0u;
+        // AutoDMA: a interrupcao sai quando o SPU2 consumir o bloco (advanceSpu2).
+        const bool streaming = m_spu2.dma(secondCore ? 1 : 0, m_ram, source, bytes, toSpu);
+        if (!toSpu)
+            markOwned(source, bytes);
+        if (streaming)
+            return;
         m_dmaStart = DmaStart{
             secondCore ? kDmaSpu1Irq : kDmaSpu0Irq,
             std::max<uint64_t>(transferWords * 2u, 64u),

@@ -95,6 +95,12 @@ namespace ps2x::iop
         virtual void freeGuest(uint32_t address) = 0;
 
         virtual void audioCommand(uint32_t sid, uint32_t function, GuestBuffer send, GuestBuffer receive) = 0;
+        // Audio do SPU2: estereo intercalado, 16 bits, 48 kHz.
+        virtual void audioSamples(const int16_t *stereo, uint32_t frames)
+        {
+            (void)stereo;
+            (void)frames;
+        }
 
         virtual std::string hostPath(HostPathKind kind) const = 0;
         virtual std::string translateGuestPath(std::string_view path) const = 0;

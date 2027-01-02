@@ -26,6 +26,8 @@ public:
     bool beginPcmStream(uint32_t sampleRate, uint32_t channels);
     bool appendPcmStream(const int16_t *pcm, uint32_t frameCount, uint32_t sampleRate, uint32_t channels);
     void endPcmStream();
+    // Saida do SPU2 emulado no IOP: estereo intercalado, 16 bits, 48 kHz.
+    void pushSpuSamples(const int16_t *stereo, uint32_t frames);
     void setAudioReady(bool ready) { m_audioReady = ready; }
 
 private:

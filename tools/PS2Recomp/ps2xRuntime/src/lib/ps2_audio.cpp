@@ -534,3 +534,70 @@ void PS2AudioBackend::stopAll()
     m_impl->activeSounds.clear();
 #endif
 }
+
+// Saida do SPU2: anel unico entre a thread do jogo (produz) e a do dispositivo de audio (consome).
+namespace
+{
+    struct SpuOutput
+    {
+        static constexpr size_t kCapacity = 16384u; // quadros (341 ms)
+        static constexpr size_t kStart = 3072u;     // folga antes de tocar (64 ms)
+        std::array<int16_t, kCapacity * 2u> data{};
+        std::atomic<size_t> written{0};
+        std::atomic<size_t> read{0};
+        AudioStream stream{};
+        bool open = false;
+        bool playing = false; // so a thread de audio usa
+    };
+    SpuOutput g_spuOutput;
+
+    void spuCallback(void *buffer, unsigned int frames)
+    {
+        SpuOutput &out = g_spuOutput;
+        auto *target = static_cast<int16_t *>(buffer);
+        size_t read = out.read.load(std::memory_order_relaxed);
+        const size_t available = out.written.load(std::memory_order_acquire) - read;
+        if (!out.playing && available >= SpuOutput::kStart)
+            out.playing = true;
+        const size_t count = out.playing ? std::min<size_t>(available, frames) : 0u;
+        for (size_t i = 0; i < count; ++i, ++read)
+        {
+            target[i * 2u] = out.data[(read % SpuOutput::kCapacity) * 2u];
+            target[i * 2u + 1u] = out.data[(read % SpuOutput::kCapacity) * 2u + 1u];
+        }
+        std::memset(target + count * 2u, 0, (frames - count) * 2u * sizeof(int16_t));
+        if (count < frames)
+            out.playing = false;
+        out.read.store(read, std::memory_order_release);
+    }
+}
+
+void PS2AudioBackend::pushSpuSamples(const int16_t *stereo, uint32_t frames)
+{
+#if defined(PLATFORM_VITA)
+    (void)stereo;
+    (void)frames;
+#else
+    if (!stereo || !m_audioReady || !IsAudioDeviceReady())
+        return;
+    SpuOutput &out = g_spuOutput;
+    if (!out.open)
+    {
+        out.stream = LoadAudioStream(48000, 16, 2);
+        if (out.stream.buffer == nullptr)
+            return;
+        out.open = true;
+        SetAudioStreamCallback(out.stream, &spuCallback);
+        PlayAudioStream(out.stream);
+    }
+    size_t written = out.written.load(std::memory_order_relaxed);
+    const size_t used = written - out.read.load(std::memory_order_acquire);
+    const size_t count = std::min<size_t>(frames, SpuOutput::kCapacity - used);
+    for (size_t i = 0; i < count; ++i, ++written)
+    {
+        out.data[(written % SpuOutput::kCapacity) * 2u] = stereo[i * 2u];
+        out.data[(written % SpuOutput::kCapacity) * 2u + 1u] = stereo[i * 2u + 1u];
+    }
+    out.written.store(written, std::memory_order_release);
+#endif
+}

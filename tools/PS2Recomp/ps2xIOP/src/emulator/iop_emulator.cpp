@@ -553,6 +553,38 @@ namespace ps2x::iop::detail
             servicingGuestCallbacks = false;
         }
 
+        void serviceSpu2()
+        {
+            constexpr uint64_t kStep = 16u * Spu2::CyclesPerSample;
+            if (servicingSpu2 || (totalCycles < nextSpu2Cycle && nextSpu2Cycle - totalCycles <= kStep))
+                return;
+            nextSpu2Cycle = totalCycles + kStep;
+
+            spu2Samples.clear();
+            const Spu2::Interrupts interrupts = memory.advanceSpu2(totalCycles, spu2Samples);
+            if (!spu2Samples.empty())
+                host.audioSamples(spu2Samples.data(), static_cast<uint32_t>(spu2Samples.size() / 2u));
+
+            if (interrupts.dma[0])
+                pendingDmaInterrupts[0x24] = totalCycles;
+            if (interrupts.dma[1])
+                pendingDmaInterrupts[0x28] = totalCycles;
+            if (interrupts.spu)
+            {
+                servicingSpu2 = true;
+                try
+                {
+                    (void)intrman.dispatchInterrupt(9, *this);
+                }
+                catch (...)
+                {
+                    servicingSpu2 = false;
+                    throw;
+                }
+                servicingSpu2 = false;
+            }
+        }
+
         void runCycles(uint64_t cycles) noexcept
         {
             try
@@ -560,13 +592,14 @@ namespace ps2x::iop::detail
                 const uint64_t target = totalCycles + cycles;
                 while (totalCycles < target)
                 {
+                    serviceSpu2();
                     servicePendingDmaInterrupts();
                     servicePendingGuestCallbacks();
                     timrman.serviceDue(totalCycles, *this);
                     IopThread *next = kernel.beginNextReady(totalCycles);
                     if (!next)
                     {
-                        uint64_t nextWake = kernel.nextWakeCycle(target);
+                        uint64_t nextWake = std::min(kernel.nextWakeCycle(target), nextSpu2Cycle);
                         for (const auto &[irq, completionCycle] : pendingDmaInterrupts)
                             nextWake = std::min(nextWake, completionCycle);
                         if (!pendingGuestCallbacks.empty())
@@ -704,6 +737,9 @@ namespace ps2x::iop::detail
         uint64_t eeCycleCarry = 0;
         CpuState *activeCpu = nullptr;
         std::string lastError;
+        std::vector<int16_t> spu2Samples;
+        uint64_t nextSpu2Cycle = 0;
+        bool servicingSpu2 = false;
         bool servicingDmaInterrupts = false;
         bool servicingGuestCallbacks = false;
         uint32_t callDepth = 0u;
