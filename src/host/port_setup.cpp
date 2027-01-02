@@ -9,12 +9,14 @@
 
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <map>
 #include <string>
 
 #ifdef TARZAN_VU_GENERATED
@@ -134,6 +136,65 @@ void hostTimer(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
     ctx->pc = GPR_U32(ctx, 31);
 }
 
+// Diagnostico temporario da cor dos personagens: luzes que chegam a cada objeto iluminado. PrepareLightingMaterial
+// (0x3fb520) recebe o material em a1 depois de LightObject ter escolhido as luzes: ambiente somado em
+// osrGlobal+0x580, ponteiros em +0x590, rotinas de VU1 em +0x5a4 e quantidade em +0x644. Lista da fase em 0x6b0770.
+void lightDiagnostic(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
+    if (ctx->pc == 0x3fb520u) {
+        const auto word = [rdram](uint32_t address) {
+            uint32_t value = 0;
+            std::memcpy(&value, rdram + (address & 0x01FFFFFFu), sizeof(value));
+            return value;
+        };
+        const auto color = [&word](uint32_t address) {
+            float v[3];
+            for (int i = 0; i < 3; ++i) {
+                const uint32_t bits = word(address + i * 4);
+                std::memcpy(&v[i], &bits, sizeof(bits));
+            }
+            char text[64];
+            std::snprintf(text, sizeof(text), "%.3f,%.3f,%.3f", v[0], v[1], v[2]);
+            return std::string(text);
+        };
+        const auto number = [](uint32_t value) {
+            char text[16];
+            std::snprintf(text, sizeof(text), "%x", value);
+            return std::string(text);
+        };
+        static std::map<std::string, int> seen;
+        static auto next = std::chrono::steady_clock::now();
+        const uint32_t global = word(0x6b00b0u), material = GPR_U32(ctx, 5);
+        const uint32_t count = rdram[(global + 0x644u) & 0x01FFFFFFu];
+        std::string line = "flags=" + number(rdram[(GPR_U32(ctx, 4) + 0x4cu) & 0x01FFFFFFu]) + " amb=" +
+                           color(global + 0x580u) + " mamb=" + color(material + 0x10u) + " mdif=" +
+                           color(material + 0x20u) + " memi=" + color(material + 0x30u) + " luzes=" + number(count);
+        for (uint32_t i = 0; i < count && i < 4; ++i) {
+            const uint32_t light = word(global + 0x590u + i * 4);
+            line += " [tipo=" + number(word(light)) + " vu=" + number(word(global + 0x5a4u + i * 4)) + " cor=" +
+                    color(light + 0xc0u) + "]";
+        }
+        ++seen[line];
+        if (std::chrono::steady_clock::now() >= next) {
+            next = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            for (uint32_t i = 0; i < 256; ++i) {
+                const uint32_t light = word(0x6b0770u + i * 4);
+                if (!light) continue;
+                std::cout << "[luz-fase] " << i << " tipo=" << word(light) << " estado="
+                          << number(word(light + 4u) & 0xffffu) << " cor=" << color(light + 0xc0u)
+                          << " pos=" << color(light + 0x10u) << " alcance=" << color(light + 0xe0u) << '\n';
+            }
+            int printed = 0;
+            for (const auto& [text, times] : seen) {
+                if (++printed > 40) break;
+                std::cout << "[luz-obj] " << times << "x " << text << '\n';
+            }
+            std::cout << std::flush;
+            seen.clear();
+        }
+    }
+    PrepareLightingMaterial__FP24GEO_tdstGeometricObject_P19_OSR_VisualMaterialPP8uDMAData_0x3fb520(rdram, ctx, runtime);
+}
+
 void setupWindow(PS2Runtime& runtime) {
     const bool widescreen = setting("TARZAN_WIDESCREEN", "1") != "0";
     runtime.setHostDisplayAspect(widescreen ? 16.0f / 9.0f : 4.0f / 3.0f);
@@ -236,6 +297,7 @@ void setupTarzanPort(PS2Runtime& runtime) {
     runtime.replaceFunction(0x46a2f0u, countSound<1, SND_fn_lSendRequestSound_0x46a2f0, 0x46a2f0u>);
     runtime.replaceFunction(0x46a330u, countSound<2, SND_fn_lSendRequestChannelSound_0x46a330, 0x46a330u>);
     runtime.replaceFunction(0x46bf70u, countSound<3, SND_fn_lPlaySnd_0x46bf70, 0x46bf70u>);
+    runtime.replaceFunction(0x3fb520u, lightDiagnostic);
     setupSaves();
     setupLanguage();
     setupWindow(runtime);
