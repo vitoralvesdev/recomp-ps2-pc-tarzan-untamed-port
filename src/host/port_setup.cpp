@@ -1,4 +1,5 @@
 #include "port_setup.h"
+#include "retroachievements.h"
 
 #include "ps2_recompiled_functions.h"
 #include "ps2_runtime.h"
@@ -17,6 +18,9 @@ void registerGeneratedVu1Programs();  // src/generated-vu/vu1_programs.cpp
 #endif
 
 void selectTarzanRenderer(PS2Runtime& runtime); // src/platform/windows/renderer.cpp
+// Ganchos do laco de apresentacao (ps2_runtime.cpp): desenho por cima do quadro e encerramento.
+extern void (*g_ps2HostOverlay)();
+extern void (*g_ps2HostShutdown)();
 
 namespace {
 
@@ -62,6 +66,31 @@ void widescreenFrustum(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
 // troca de quadro a cada 2 VBlanks.
 constexpr uint32_t kFrameLock = 0x6b00b8u;
 
+// RetroAchievements: o relogio do motor roda na thread do jogo todo quadro, entao avalia as conquistas daqui,
+// no maximo uma vez a cada 20 ms (um vblank PAL).
+void cheevosFrame(uint8_t* rdram, PS2Runtime* runtime) {
+    static bool started = false;
+    if (!started) {
+        started = true;
+        TarzanCheevos::initialize(rdram, runtime->memory().getScratchpad(), PS2Runtime::getIoPaths().elfPath);
+    }
+    static auto last = std::chrono::steady_clock::time_point{};
+    const auto now = std::chrono::steady_clock::now();
+    if (now - last < std::chrono::milliseconds(20)) return;
+    last = now;
+    TarzanCheevos::onVBlank();
+}
+
+void hostOverlay() {
+    TarzanCheevos::hostTick();
+    TarzanCheevos::drawOverlay(GetScreenWidth(), GetScreenHeight());
+}
+
+void hostShutdown() {
+    TarzanCheevos::shutdown();
+    TarzanCheevos::releaseOverlaySounds();
+}
+
 // Diagnostico do som: quantas vezes o jogo passa pelo caminho de tocar (a cada 5 s no log).
 uint32_t soundCalls[4]; // sincronia, pedido, pedido de canal, tocar
 
@@ -84,6 +113,7 @@ void reportSound(const uint8_t* rdram) {
 
 void hostTimer(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
     reportSound(rdram);
+    cheevosFrame(rdram, runtime);
     static const bool half = setting("TARZAN_FPS", "60") == "30";
     rdram[kFrameLock] = half ? 1 : 0;
     using Ticks = std::chrono::duration<int64_t, std::ratio<1, 294912000>>;
@@ -98,6 +128,9 @@ void setupWindow(PS2Runtime& runtime) {
     if (widescreen) runtime.replaceFunction(0x3f4c80u, widescreenFrustum);
 
     if (setting("TARZAN_VSYNC", "1") != "0") SetWindowState(FLAG_VSYNC_HINT);
+    g_ps2HostOverlay = hostOverlay;
+    g_ps2HostShutdown = hostShutdown;
+
     _putenv_s("PS2X_VBLANK_HZ", setting("TARZAN_FPS", "60") == "50" ? "50" : "60");
 
     SetExitKey(KEY_NULL); // o padrao do raylib fecha o jogo no Esc, sem chance de salvar
