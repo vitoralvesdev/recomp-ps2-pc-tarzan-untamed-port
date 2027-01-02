@@ -215,3 +215,10 @@ Agora um sprite que lê um alvo de renderização e tem as bordas em meio pixel 
 ## Música travada depois do pause (02/01/2027)
 
 Ao pausar, o SNDCDRT desliga os 16 canais de fluxo; ao voltar, religa cada um no ponto onde parou e conta que o início do laço continue no começo do trecho. O SPU2 emulado copiava o endereço inicial para o do laço ao ligar a voz, então o canal repetia só o final do trecho, a interrupção que pede o próximo bloco nunca chegava e a leitura do disco parava. Ligar a voz agora não muda o início do laço (como no PCSX2, `V_Voice::Start`). No teste isolado, a leitura volta depois do pause. Não ouvido em jogo.
+
+## Pacote da release para o RecompLauncher (02/01/2027)
+
+- O RecompLauncher só lê o `recomplauncher.json` que vai dentro do ZIP da release. `scripts/Empacotar-Release.ps1` monta `TarzanUntamed-<versão>-windows-x64.zip` com o launcher, o manifesto, o runtime e as DLLs dele, os textos traduzidos e as licenças, e confere que o manifesto aponta para o que está no pacote.
+- Manifesto: além de resolução, janela e widescreen, agora mostra texturas, limite de quadros, V-Sync e idioma.
+- Licença do projeto: GPL-3.0 (`LICENSE`), a mesma do PS2Recomp e do renderizador.
+- O CI não monta o pacote: o runtime precisa do disco.

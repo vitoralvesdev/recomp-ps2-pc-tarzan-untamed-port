@@ -49,7 +49,7 @@ Windows x64 e placa de vídeo com **OpenGL 4.6**. Processador, memória e espaç
 
 ## RecompLauncher
 
-O `recomplauncher.json` já está no repositório. O jogo ainda **não** foi publicado no [RecompLauncher](https://recomplauncher.com): isso só acontece depois da primeira versão lançada e testada.
+O pacote da release já está preparado para o [RecompLauncher](https://recomplauncher.com): instalação pela ISO, Jogar direto no jogo, ajustes na página do jogo e backup de saves. O jogo ainda **não** foi publicado lá: isso só acontece depois da primeira versão lançada e testada ([como publicar](docs/distribuicao.md)).
 
 ## Desempenho
 
@@ -81,4 +81,4 @@ Fale antes com o responsável pelo projeto. Comece por [CONTRIBUINDO.md](docs/CO
 
 O jogo, seus personagens, marcas e a capa pertencem aos respectivos donos. Este é um projeto não oficial, sem vínculo com eles. O repositório não distribui ISO, dados originais, saves nem binários do jogo.
 
-Há componentes de terceiros com licenças próprias, incluindo [GPL-3.0](vendor/LICENSE.PS2Recomp). A revisão final da proveniência e da licença global ainda está pendente.
+O código do projeto é distribuído sob a [GPL-3.0](LICENSE). Há componentes de terceiros com licenças próprias ([procedência](docs/third-party-runtime/PROVENANCE.md)).

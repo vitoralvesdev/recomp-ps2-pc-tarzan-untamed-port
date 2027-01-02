@@ -67,6 +67,50 @@
         { "label": "4:3 (original)", "set": { "widescreen": "0" } }
       ],
       "defaults": { "widescreen": "1" }
+    },
+    {
+      "id": "textures",
+      "label": "Textures",
+      "group": "Video",
+      "help": "HD smooths the game's textures.",
+      "choices": [
+        { "label": "HD", "set": { "textures": "hd" } },
+        { "label": "Original", "set": { "textures": "original" } }
+      ],
+      "defaults": { "textures": "hd" }
+    },
+    {
+      "id": "fps",
+      "label": "Frame rate",
+      "group": "Video",
+      "help": "50 is the speed of the European disc.",
+      "choices": [
+        { "label": "60 fps", "set": { "fps_limit": "60" } },
+        { "label": "50 fps", "set": { "fps_limit": "50" } },
+        { "label": "30 fps", "set": { "fps_limit": "30" } }
+      ],
+      "defaults": { "fps_limit": "60" }
+    },
+    {
+      "id": "vsync",
+      "label": "V-Sync",
+      "group": "Video",
+      "choices": [
+        { "label": "On", "set": { "vsync": "1" } },
+        { "label": "Off", "set": { "vsync": "0" } }
+      ],
+      "defaults": { "vsync": "1" }
+    },
+    {
+      "id": "language",
+      "label": "Language",
+      "group": "Game",
+      "help": "Original keeps the disc's own languages.",
+      "choices": [
+        { "label": "Original", "set": { "language": "" } },
+        { "label": "Português (Brasil)", "set": { "language": "pt-BR" } }
+      ],
+      "defaults": { "language": "" }
     }
   ],
   "exit_codes": { "20": "The game isn't set up yet. Set it up again with your European disc image." },
